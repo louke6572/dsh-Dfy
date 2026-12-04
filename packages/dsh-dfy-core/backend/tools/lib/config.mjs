@@ -11,12 +11,13 @@
 //
 // 查找顺序：$SURFCORE_BILI_CONFIG → ~/.dsh/surfcore/bili.config.json → 内置默认值（中性）
 import fs from 'node:fs'
-import path from 'node:path'
 import { DEFAULT_BILI_FISH_GUARD } from './fish-guard.mjs'
 import { DEFAULT_LIMITS } from './limits.mjs'
+import { BILI_CONFIG } from './state-paths.mjs'
 
-const HOME = process.env.USERPROFILE || process.env.HOME || '.'
-export const configPath = process.env.SURFCORE_BILI_CONFIG || path.join(HOME, '.dsh', 'surfcore', 'bili.config.json')
+// 配置路径必须和 state-paths 共用同一个 DSH_HOME 口径：以前这里写死 ~/.dsh，
+// 用户把 DSH_HOME 指到别处时，设置页写的是新目录、工具读的还是旧目录 → 改了不生效。
+export const configPath = BILI_CONFIG
 
 /** 中性默认值：不含任何作者的个人信息，换个人也能跑。 */
 export const DEFAULTS = {

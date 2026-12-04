@@ -37,7 +37,7 @@ const ownerName = String(config().owner?.name ?? '')
 
 let items = []
 try {
-  const j = await (await fetch('https://api.bilibili.com/x/msgfeed/like?build=0&mobi_app=web', { headers: H })).json()
+  const j = await (await fetch('https://api.bilibili.com/x/msgfeed/like?build=0&mobi_app=web', { signal: AbortSignal.timeout(60000), headers: H })).json()
   if (j.code !== 0) { console.error(`x/msgfeed/like code=${j.code} ${j.message ?? ''}`); process.exit(3) }
   // 结构实测是 { latest:{items}, total:{cursor,items} } —— 不是 data.items ✗
   const merged = [...(j.data?.latest?.items ?? []), ...(j.data?.total?.items ?? []), ...(j.data?.items ?? [])]

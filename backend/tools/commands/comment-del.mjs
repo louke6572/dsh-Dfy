@@ -29,7 +29,7 @@ console.log(`  type=1  oid=${oid}  rpid=${rpid}  csrf=***csrf***   cookie=SESSDA
 if (bvid) console.log(`  referer=https://www.bilibili.com/video/${bvid}/`)
 if (isDry) { console.log('\n[dry] 未删除。'); process.exit(0) }
 
-const r = await fetch('https://api.bilibili.com/x/v2/reply/del', {
+const r = await fetch('https://api.bilibili.com/x/v2/reply/del', { signal: AbortSignal.timeout(60000),
   method: 'POST',
   headers: {
     'user-agent': UA,

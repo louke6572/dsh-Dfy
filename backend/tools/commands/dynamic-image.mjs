@@ -83,7 +83,7 @@ const REF = 'https://t.bilibili.com/'
 const MIXIN_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52]
 const keyOf = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
 async function wbi(params) {
-  const d = await (await fetch('https://api.bilibili.com/x/web-interface/nav', {
+  const d = await (await fetch('https://api.bilibili.com/x/web-interface/nav', { signal: AbortSignal.timeout(60000),
     headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/', cookie: cookieHeader },
   })).json()
   const img = d?.data?.wbi_img?.img_url, sub = d?.data?.wbi_img?.sub_url
@@ -97,7 +97,7 @@ async function wbi(params) {
 }
 
 console.log('\n=== 登录态 ===')
-const nav = await (await fetch('https://api.bilibili.com/x/web-interface/nav', {
+const nav = await (await fetch('https://api.bilibili.com/x/web-interface/nav', { signal: AbortSignal.timeout(60000),
   headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/', cookie: cookieHeader },
 })).json()
 if (nav.code !== 0) { console.error(`  登录态无效 code=${nav.code} ${nav.message}`); process.exit(4) }
@@ -119,7 +119,7 @@ const mime = kind === 'png' ? 'image/png' : kind === 'jpg' ? 'image/jpeg' : 'ima
 fd.append('file_up', new Blob([buf], { type: mime }), `upload.${kind}`)
 fd.append('category', 'daily')
 fd.append('csrf', String(cred.bili_jct))
-const up = await fetch('https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs', {
+const up = await fetch('https://api.bilibili.com/x/dynamic/feed/draw/upload_bfs', { signal: AbortSignal.timeout(60000),
   method: 'POST',
   headers: { 'user-agent': UA, referer: REF, cookie: cookieHeader },
   body: fd,
@@ -145,7 +145,7 @@ console.log(`     content.contents = ${JSON.stringify(contents)}`)
 const qs = await wbi({ csrf: String(cred.bili_jct) })
 // P0-5（Kimi 评审 #5）：写通道也要过限额闸；不通过就停手
 if (!gate({ type: 'dynamic', target: 'dynamic', auto: process.argv.includes('--auto') })) { console.error('拒绝：限额闸不通过（额度/白名单）'); process.exit(2) }
-const r = await fetch(`https://api.bilibili.com/x/dynamic/feed/create/dyn?${qs}`, {
+const r = await fetch(`https://api.bilibili.com/x/dynamic/feed/create/dyn?${qs}`, { signal: AbortSignal.timeout(60000),
   method: 'POST',
   headers: { 'user-agent': UA, referer: REF, origin: 'https://t.bilibili.com', 'content-type': 'application/json', cookie: cookieHeader },
   body,

@@ -499,6 +499,8 @@ export function startScheduler(ctx, opts) {
     cwd,              // 她那个会话的工作目录
     sessionId = 'bili-whale',
     tokenBudget = null, // 每日 token 额度服务（插件注入；单测可不传）
+    // 模块开关（模块中心停用贴吧后，生物钟不能再把贴吧叫醒/带进提示词）
+    moduleEnabled = () => true,
     log = () => {},
   } = opts
 
@@ -512,7 +514,13 @@ export function startScheduler(ctx, opts) {
   const CRED_REF = path.join(ACCOUNT_DIR, 'credentials.json')                // 账号凭证全局共用，不进角色包
   const readState = () => { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')) } catch { return null } }
   const writeState = (o) => { writeJsonFileAtomic(STATE, o) }
-  const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes() }
+  // 北京时间的时分：B站作息/夜间时段/动态提醒都按这个口径，和 dayKey 一致。
+  // 用本机时区的话，非 UTC+8 机器会出现「日期是北京今天、时段却是本机时刻」的错位。
+  const bjHourMin = () => {
+    const d = new Date(Date.now() + 8 * 3600_000)
+    return { hour: d.getUTCHours(), minute: d.getUTCMinutes() }
+  }
+  const nowMin = () => { const { hour, minute } = bjHourMin(); return hour * 60 + minute }
   const today = () => dayKey()
 
   // ── 每日 token 额度闸门（2026-10-23）──────────────────────────────────
@@ -734,7 +742,7 @@ export function startScheduler(ctx, opts) {
       waking = true
       try {
         await ensureSession()
-        const tiebaDue = tiebaPromptDue()
+        const tiebaDue = moduleEnabled('tieba') && tiebaPromptDue()
         const includeTieba = tiebaDue && !(await budgetBlockedNow('贴吧叫醒', 'tieba'))
         if (tiebaDue && !includeTieba) log('[bili-whale] 贴吧额度已满：这一趟只逛 B站，跳过贴吧')
         await promptBili(
@@ -776,7 +784,7 @@ export function startScheduler(ctx, opts) {
   const writeL = (o) => { writeJsonFileAtomic(LSTATE, o) }
   const inWindow = (cfg) => {
     const wins = Array.isArray(cfg?.night?.windows) ? cfg.night.windows : []
-    const d = new Date(); const m = d.getHours() * 60 + d.getMinutes()
+    const { hour, minute } = bjHourMin(); const m = hour * 60 + minute
     return wins.some((w) => {
       const [sh, sm] = String(w.start ?? '').split(':').map(Number)
       const [eh, em] = String(w.end ?? '').split(':').map(Number)
@@ -946,8 +954,8 @@ export function startScheduler(ctx, opts) {
     const KINDS_NOW = kindsNow(cfgNow)
     const gapMs = Math.max(5, dynamicsGapMin(cfgNow)) * 60_000
     const L = limitsNow()
-    const now = new Date()
-    const h = now.getHours() + now.getMinutes() / 60
+    const { hour: bjHour, minute: bjMinute } = bjHourMin()
+    const h = bjHour + bjMinute / 60
     const NUDGE = path.join(dshHome, 'daily-nudge.json')
     let ns = {}
     try { ns = JSON.parse(fs.readFileSync(NUDGE, 'utf8')) } catch {}
@@ -1091,6 +1099,7 @@ export function startScheduler(ctx, opts) {
   }
 
   async function wakeTieba(reason = '手动') {
+    if (!moduleEnabled('tieba')) throw new Error('贴吧模块已停用：模块中心启用后再叫醒')
     const cfg = tiebaConfig()
     if (!cfg.enabled) throw new Error('贴吧还没启用：设置 → 平台 → 贴吧')
     if (!cfg.bduss) throw new Error('还没有粘贴 BDUSS：设置 → 平台 → 贴吧')
@@ -1119,6 +1128,7 @@ export function startScheduler(ctx, opts) {
   async function tiebaFallbackTick() {
     try {
       if (waking) return
+      if (!moduleEnabled('tieba')) return
       if (!tiebaPromptDue()) return
       if (Date.now() - lastTiebaFallbackAt < 30 * 60_000) return  // 失败后 30 分钟再试，不刷屏
       lastTiebaFallbackAt = Date.now()

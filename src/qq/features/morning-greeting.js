@@ -11,6 +11,7 @@ import { atomicWriteJson, readConfigObject, readJsonSafe } from '../json-io.js';
 import { normalizeIdList } from '../config.js';
 import {
   GREETING_RETRY_MS,
+  beijingTimeOnDay,
   buildMorningGreetingPrompt,
   localDateKey,
   parseGreetingTime,
@@ -134,11 +135,8 @@ export function createMorningGreetingComponent(deps) {
     }
     const mode = getMode();
     const timeText = parseGreetingTime(conf.time).text;
-    const catchUp = !manual && Date.now() > (() => {
-      const t = new Date();
-      t.setHours(parseGreetingTime(conf.time).hh, parseGreetingTime(conf.time).mm, 0, 0);
-      return t.getTime();
-    })();
+    const greetClock = parseGreetingTime(conf.time);
+    const catchUp = !manual && Date.now() > beijingTimeOnDay(Date.now(), greetClock.hh, greetClock.mm);
     const theme = pickGreetingTheme();
     const who = String(conf.name ?? '').trim() || `QQ ${uin}`;
     // reserved2 的发送工具要会话令牌（wake prompt 里本来也会带），这里补上。

@@ -10,7 +10,9 @@
  *
  * 所以拆出纯逻辑：什么时候该发（含补发/重试） + 让模型怎么发。桥接只负责定时器和投递。
  */
-import { dayKey } from './day-key.mjs';
+import { dayKey, beijingTimeOnDay } from './day-key.mjs';
+
+export { beijingTimeOnDay };
 
 /** 错过时间点后还能补发的窗口：3 小时（08:00 的问候，11:00 前补发都算今天的）。 */
 export const GREETING_GRACE_MS = 3 * 60 * 60 * 1000;
@@ -46,25 +48,19 @@ export function planMorningGreeting({
   retryDelayMs = 0,
   graceMs = GREETING_GRACE_MS,
 } = {}) {
-  const today = new Date(now);
-  today.setHours(hh, mm, 0, 0);
-  const target = today.getTime();
+  // 必须按北京时间算：本机时区不是 UTC+8 时，旧写法会在错误的小时发问候，
+  // 还会和「今天是否已发」（dayKey 北京日期）对不上，出现漏发/一天发两次。
+  const target = beijingTimeOnDay(now, hh, mm);
   const withinGrace = now >= target && now - target <= graceMs;
   // 今天已经发过：只能排明天（别在同一天反复补发）。
-  if (sentToday) {
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    return { fireAt: tomorrow.getTime(), mode: 'tomorrow' };
-  }
+  if (sentToday) return { fireAt: target + 24 * 3600_000, mode: 'tomorrow' };
   // 失败重试：只在「已经过了今天的点、但还在补发窗口里」时生效，否则回落到正常排程。
   if (retryDelayMs > 0 && withinGrace) {
     return { fireAt: Math.min(now + retryDelayMs, target + graceMs), mode: 'retry' };
   }
   if (target > now) return { fireAt: target, mode: 'scheduled' };
   if (withinGrace) return { fireAt: now + GREETING_CATCHUP_DELAY_MS, mode: 'catchup' };
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  return { fireAt: tomorrow.getTime(), mode: 'tomorrow' };
+  return { fireAt: target + 24 * 3600_000, mode: 'tomorrow' };
 }
 
 // 只放「不编造线下经历」也能说的主题：状态、打算、没做完的事、最近在看的。

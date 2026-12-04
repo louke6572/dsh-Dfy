@@ -5,22 +5,20 @@
 //
 // 数据：~/.dsh/surfcore/bili/dynamic-pins.json
 //   { "2026-10-21": { "gaming": "BV1Menj62Eig", "game": "BV15Dng6rEPw" } }
-import { accountBili, biliState, biliStateDir } from './state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from './state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
+import { dayKey } from '../../../src/day-key.mjs'
 
 const HOME = process.env.USERPROFILE || process.env.HOME || '.'
 export const FILE = biliState('dynamic-pins.json')
-const today = () => new Date().toLocaleDateString('sv-SE')
+const today = () => dayKey()
 
 function load() {
   try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch { return {} }
 }
 function save(o) {
-  try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true })
-    fs.writeFileSync(FILE, JSON.stringify(o, null, 2) + '\n')
-  } catch {}
+  try { writeStateJson(FILE, o) } catch {}
 }
 
 /** 今天这一类钦定了哪个 BV（没有就 ''） */

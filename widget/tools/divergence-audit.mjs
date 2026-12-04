@@ -24,9 +24,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SOURCE_DIRS = ['src', 'backend', 'packages/dsh-dfy-core'].map((d) => path.join(ROOT, d));
 // 不参与运行时口径检查的目录：
-//   · backend/tools、*/backend/tools —— 开发者命令行脚本（手动跑，不影响插件行为）
-//   · backend/vendor/douyin        —— 第三方 vendor 代码（另一个口径，见下方 DAYKEY_ALLOW）
-const EXCLUDE_DIRS = ['backend/tools', 'backend/vendor', 'packages/dsh-dfy-core/backend/tools'];
+//   · backend/vendor/douyin —— 第三方 vendor 代码（另一个口径，见下方 DAYKEY_ALLOW）
+// 注意：backend/tools 与 packages/dsh-dfy-core/backend/tools **必须**参与检查 ——
+// 它们不是“开发者手动脚本”，而是 B站生物钟里 agent 会在运行时调用的命令
+// （配额、私信、动态、日记都在这里），曾经因此漏掉 14 处本机时区与写死 ~/.dsh。
+const EXCLUDE_DIRS = ['backend/vendor'];
 const failures = [];
 const notes = [];
 const ok = (m) => notes.push(m);

@@ -20,6 +20,7 @@ import { assertOutboundIdentitySafe } from '../lib/outbound-guard.mjs'
 import { fileURLToPath } from 'node:url'
 import { config } from '../lib/config.mjs'
 import { gate, record } from '../lib/quota-gate.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 
 const argv = process.argv.slice(2)
 const opt = {}
@@ -59,14 +60,32 @@ const H = {
   referer: 'https://www.bilibili.com/',
   cookie: `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3}`,
 }
-const jget = async (u) => (await fetch(u, { headers: H })).json()
+const jget = async (u) => (await fetch(u, { signal: AbortSignal.timeout(60000), headers: H })).json()
 // 私信内容可能是 {"content":"…"} 或纯文本（与 dm-await.mjs 同一份实现）
 const parsed = (content) => {
   try { const j = JSON.parse(String(content)); return String(j.content ?? j.text ?? content) } catch { return String(content ?? '') }
 }
-const loadQ = () => { try { return JSON.parse(fs.readFileSync(QUOTA, 'utf8')) } catch { return {} } }
-const saveQ = (o) => { fs.mkdirSync(path.dirname(QUOTA), { recursive: true }); fs.writeFileSync(QUOTA, JSON.stringify(o, null, 2) + '\n') }
-const today = () => new Date().toLocaleDateString('sv-SE')
+const loadQ = () => {
+  try { return JSON.parse(fs.readFileSync(QUOTA, 'utf8')) } catch {
+    // 坏账本不能当成"今天还没发过"直接重来：那会绕过"一天只锁定一个收信人"。
+    // 留一份损坏文件给人工核对，再以空账继续（空账只会更严格地重新计数）。
+    try { if (fs.existsSync(QUOTA)) fs.renameSync(QUOTA, `${QUOTA}.corrupt-${Date.now()}`) } catch {}
+    return {}
+  }
+}
+const saveQ = (o) => {
+  try {
+    fs.mkdirSync(path.dirname(QUOTA), { recursive: true })
+    const tmp = `${QUOTA}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(o, null, 2) + '\n')
+    fs.renameSync(tmp, QUOTA)
+  } catch {}
+}
+const today = () => dayKey()
+const dayOf = (at) => {
+  const d = new Date(at)
+  return Number.isFinite(d.getTime()) ? dayKey(d) : ''
+}
 
 // ── 写死的三条 ───────────────────────────────────────────────────────
 const ONE_TARGET_PER_DAY = true  // ① 一天只锁定 1 个收信人（条数不限 ✓）
@@ -106,7 +125,7 @@ async function send(toMid, text) {
   body.set('msg[dev_id]', 'WEB-' + crypto.randomUUID().toUpperCase())
   body.set('msg[content]', JSON.stringify({ content: text }))
   body.set('csrf', String(cred.bili_jct))
-  const r = await fetch('https://api.vc.bilibili.com/web_im/v1/web_im/send_msg', {
+  const r = await fetch('https://api.vc.bilibili.com/web_im/v1/web_im/send_msg', { signal: AbortSignal.timeout(60000),
     method: 'POST',
     headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' },
     body: body.toString(),
@@ -167,7 +186,7 @@ if (TO && TO !== OWNER) {
   // 每条回复记一个 ISO 时间戳数组（兼容旧数据：以前存的是**单个字符串**）
   const stampList = (v) => Array.isArray(v) ? v.filter(Boolean) : (v ? [String(v)] : [])
   const mine = stampList(replied[TO])
-  const mineToday = mine.filter((t) => new Date(t).toLocaleDateString('sv-SE') === today()).length
+  const mineToday = mine.filter((t) => dayOf(t) === today()).length
   if (mineToday >= PER_PERSON_DAILY) {
     console.error(`✗ 今天已经回过这个人 ${mineToday} 条了（上限 ${PER_PERSON_DAILY}）—— 剩下的留到明天 ✗`)
     process.exit(4)

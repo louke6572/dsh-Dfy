@@ -96,10 +96,19 @@ export function createCharacterRoutes(deps) {
             throw new Error(`回档失败：QQ 桥接没停下来（${stopped.error || stopped.message || '未知原因'}）`);
           }
         }
-        const restored = restoreCharacterSnapshot(id, String(body.slot ?? ''));
-        writeCharacterRolePointer();
-        archiveBridgeRuntimeState();
-        await runMemoryCardMaintenance({}).catch((error) => pluginLog('回档后整理记忆卡失败：', error?.message ?? error));
+        let restored;
+        try {
+          restored = restoreCharacterSnapshot(id, String(body.slot ?? ''));
+          writeCharacterRolePointer();
+          archiveBridgeRuntimeState();
+          await runMemoryCardMaintenance({}).catch((error) => pluginLog('回档后整理记忆卡失败：', error?.message ?? error));
+        } catch (error) {
+          // 回档/写指针失败时桥接和生物钟已经被停掉：必须恢复，否则用户只看到
+          // 一个 400，QQ 和 B站 却一直停着，只能重启 DSH 才能恢复。
+          if (wasRunning) await startBridge({ dshWebUrl: currentDshUrl() }).catch((restartError) => pluginLog('回档失败后重启桥接失败：', restartError?.message ?? restartError));
+          if (!skipPlatform) { try { startSchedulerNow(); } catch {} }
+          throw error;
+        }
         if (wasRunning) await startBridge({ dshWebUrl: currentDshUrl() });
         if (!skipPlatform) startSchedulerNow();
         json(res, 200, { ...restored, bridgeRestarted: wasRunning, scheduler: getSchedulerStatus() });

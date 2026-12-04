@@ -30,7 +30,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeFileAtomic } from './atomic-write.js';
-import { dayKey } from './day-key.js';
+import { dayKey, beijingHour } from './day-key.js';
 
 export const MEMORY_CARD_VERSION = 1;
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -332,6 +332,13 @@ export function loadMemoryCard(paths) {
     const raw = fs.readFileSync(paths.json, 'utf8');
     return normalizeCard(JSON.parse(raw));
   } catch {
+    // 文件存在但解析失败：先改名备份现场，再让调用方用空卡继续。
+    // 否则下一次维护写盘会用空卡覆盖损坏文件，用户彻底失去人工抢救的机会。
+    try {
+      if (fs.existsSync(paths.json) && fs.statSync(paths.json).size > 0) {
+        fs.renameSync(paths.json, `${paths.json}.corrupt-${Date.now()}`);
+      }
+    } catch { /* 备份失败也不能阻塞启动 */ }
     return null;
   }
 }
@@ -1633,8 +1640,8 @@ export function decayDaysBetween(fromDate, now = Date.now()) {
 export function needsDailyDecay(card, config = {}, now = Date.now()) {
   const cfg = normalizeMemoryCardConfig(config);
   if (card.lastDecayDate === todayKey(now)) return false;
-  const hour = new Date(now).getHours();
-  return hour >= cfg.dailyHour;
+  // 每日衰减的「几点之后」按北京时间；本机时区不同会提前/延后衰减。
+  return beijingHour(now) >= cfg.dailyHour;
 }
 
 function stepDown(record) {

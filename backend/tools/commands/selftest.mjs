@@ -6,15 +6,13 @@
 //   ① 插件新开的会话在「工作区 → 未分组」里，不点开那个文件夹看不见
 //   ② 那个新会话默认没有完全权限，agent 起来后什么都干不了
 // 这个命令把"该确认的事"列成一张表，缺哪项就直说缺哪项。
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, BILI_CONFIG, writeStateJson } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const HOME = (process.env.USERPROFILE || process.env.HOME || '/')
-const DSH = path.join(HOME, '.dsh')
-const CFG = path.join(DSH, 'surfcore', 'bili.config.json')
+const CFG = BILI_CONFIG
 const CRED = accountBili('credentials.json')
 const OK = '✓'
 const NO = '✗'
@@ -96,7 +94,7 @@ console.log('')
 if (bad === 0) {
   try {
     fs.mkdirSync(biliStateDir(), { recursive: true })
-    fs.writeFileSync(biliState('selftest-passed.json'), JSON.stringify({ at: new Date().toISOString() }, null, 2))
+    writeStateJson(biliState('selftest-passed.json'), { at: new Date().toISOString() })
   } catch {}
   console.log('══════════ 全部通过 ✓ 可以用了 ══════════')
   console.log('  想立刻看她跑一轮：设置页 →「生物钟」→ 把窗口改成现在之后 2 分钟 → 等她自己醒\n')

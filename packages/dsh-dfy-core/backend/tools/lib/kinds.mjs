@@ -14,6 +14,7 @@
 //   质量门槛（近 N 天/播放/点赞率）仍在 daily.mjs 里，故意不开放——
 //   那是"选题质量"，不是"发不发"。
 import { config } from './config.mjs'
+import { beijingHourMin } from '../../../src/day-key.js'
 
 export const CATCHUP_DAY = '2026-10-21'
 
@@ -133,7 +134,10 @@ export function normalizeDynamics(input) {
 export function slotOf(kind, d = new Date(), kinds = kindsNow()) {
   const k = kinds[kind]
   if (!k || k.enabled === false) return false
-  const h = d.getHours() + d.getMinutes() / 60
+  // 时段是北京时间：本机时区不是 UTC+8 时，用 getHours 会让「20:00 那类」
+  // 在错误的钟点发出去（和 scheduler 的北京时间口径错开）。
+  const { hour, minute } = beijingHourMin(d)
+  const h = hour + minute / 60
   const list = [...new Set(Object.values(kinds)
     .filter((item) => item.enabled !== false)
     .map((item) => item.slot))].sort((a, b) => a - b)

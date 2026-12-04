@@ -39,6 +39,25 @@ test('配置覆盖生效，且未覆盖的默认值不丢', () => {
   assert.equal(typeof cfg.role.maxInjectChars, 'number');
 });
 
+test('socialV2 子段深合并：只写一个键也不会丢默认限流/开关', () => {
+  const dir = tempDir();
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(file, JSON.stringify({ socialV2: { send: { maxSendPerMinute: 3 } } }));
+  const cfg = loadConfig({ configFile: file });
+  assert.equal(cfg.socialV2.send.maxSendPerMinute, 3);
+  assert.equal(cfg.socialV2.send.maxSendPerHour, 60, '同一子段的其他默认值不能丢');
+  assert.equal(cfg.socialV2.wake.maxWakePerHour, 12, '其他子段的默认值也不能丢');
+  assert.equal(cfg.socialV2.sticker.collect.maxPerHour, 10);
+});
+
+test('chat.contextRolloverTokens 进入归一化配置（设置页改阈值真的生效）', () => {
+  const dir = tempDir();
+  const file = path.join(dir, 'config.json');
+  fs.writeFileSync(file, JSON.stringify({ chat: { contextRolloverTokens: 12345 } }));
+  const cfg = loadConfig({ configFile: file });
+  assert.equal(cfg.chat.contextRolloverTokens, 12345);
+});
+
 test('人格注入上限越界时，运行时变量被夹取（配置原值保留）', () => {
   const dir = tempDir();
   const file = path.join(dir, 'config.json');

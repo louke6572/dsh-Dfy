@@ -20,6 +20,28 @@ import { normalizePurposeConfig } from '../purpose-engine.js';
 // 'off' 虽然合法（关闭思考），但 QQ 聊天助手依赖思考，控制台不提供该档。
 const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'];
 const REASONING_EFFORT_DEFAULT = 'max';
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * 深合并用户配置：数组整体替换，对象逐键递归。
+ *
+ * 为什么需要：socialV2 里每个子段（send/wake/sticker/...）都有一组默认值。
+ * 以前用 `{...defaults, ...file.socialV2}` 只做浅合并，用户只写了 send.maxSendPerMinute
+ * 就会把整个 send 段替换掉，其他键变成 undefined —— 限额读成 0（等于不限），
+ * burst/长间隔等开关也一起丢失。旧版本升级上来的 config.json 最容易踩到。
+ */
+function deepMerge(base, over) {
+  if (!isPlainObject(over)) return over === undefined ? base : over;
+  if (!isPlainObject(base)) return { ...over };
+  const out = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    out[key] = isPlainObject(value) && isPlainObject(base[key]) ? deepMerge(base[key], value) : value;
+  }
+  return out;
+}
 function normalizeReasoningEffort(value) {
   const v = String(value ?? '').trim().toLowerCase();
   if (!REASONING_EFFORT_OPTIONS.includes(v)) {
@@ -170,7 +192,7 @@ export function loadConfig({ configFile, log = () => {}, roleInjectMaxCharsDefau
       longGapMaxMs: 5000,             // 长间隔上限（当前控制台保存值）
       ...(file.social ?? {})
     },
-    socialV2: {
+    socialV2: deepMerge({
       enabled: true,
       autoReplyCheckMs: 30000,
       agentPreset: 'qq-chat-v2',
@@ -320,8 +342,7 @@ export function loadConfig({ configFile, log = () => {}, roleInjectMaxCharsDefau
         maxPixels: 64_000_000,
         maxCount: 5
       },
-      ...(file.socialV2 ?? {})
-    }
+    }, isPlainObject(file.socialV2) ? file.socialV2 : {}),
   };
 
   // 大肥鱼表情包配置（qq 配置的 stickers 段；不参与其它逻辑）
@@ -480,6 +501,13 @@ export function loadConfig({ configFile, log = () => {}, roleInjectMaxCharsDefau
   // chat 模式：上下文窗口 / 别人之间说话过滤 / 群聊生物钟 / 主动搭话
   cfg.chat = {
     contextMessages: Math.min(100, Math.max(0, Math.round(Number(file.chat?.contextMessages ?? 10)))),
+    // 上下文自动滚动阈值。设置页一直在写这个键，但以前没进归一化对象，
+    // 桥接读到的永远是 undefined → 实际固定 60000，用户改多少都不生效。
+    contextRolloverTokens: (() => {
+      const n = Number(file.chat?.contextRolloverTokens);
+      if (!Number.isFinite(n) || n < 0) return 60000;
+      return Math.min(2_000_000, Math.round(n));
+    })(),
     // 按群覆盖上下文条数：{ "群号": 条数 }，没配的群用 contextMessages
     groupContextMessages: Object.fromEntries(
       Object.entries(file.chat?.groupContextMessages ?? {})

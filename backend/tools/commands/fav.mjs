@@ -11,14 +11,15 @@
 //   ③ 同一视频 30 天只收一次
 //   ④ 同类（按理由首词）已有 ≥2 条 → 除非 --better 否则拒
 //   ⑤ 先 --dry 再 --go（和其它写操作一致）
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, BILI_CONFIG } from '../lib/state-paths.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 
 const HOME = (process.env.USERPROFILE || process.env.HOME || '/')
 const FAV_LOG = biliState('favorites.json')
 const cred = JSON.parse(fs.readFileSync(accountBili('credentials.json'), 'utf8'))
-const cfg = JSON.parse(fs.readFileSync(path.join(HOME, '.dsh', 'surfcore', 'bili.config.json'), 'utf8'))
+const cfg = JSON.parse(fs.readFileSync(BILI_CONFIG, 'utf8'))
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const cookie = `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3 ?? ''}`
 const H = { 'user-agent': UA, referer: 'https://www.bilibili.com/', cookie }
@@ -35,10 +36,27 @@ for (let i = 0; i < argv.length; i += 1) {
 const DRY = !!opt.dry
 const GO = !!opt.go
 const DAY = 86400000
-const today = () => new Date().toLocaleDateString('sv-SE')
+const today = () => dayKey()
+const dayOf = (at) => {
+  const d = new Date(at)
+  return Number.isFinite(d.getTime()) ? dayKey(d) : ''
+}
 
-const load = () => { try { return JSON.parse(fs.readFileSync(FAV_LOG, 'utf8')) } catch { return { items: [] } } }
-const save = (d) => { fs.mkdirSync(path.dirname(FAV_LOG), { recursive: true }); fs.writeFileSync(FAV_LOG, JSON.stringify(d, null, 2)) }
+const load = () => {
+  try { return JSON.parse(fs.readFileSync(FAV_LOG, 'utf8')) } catch {
+    // 坏文件先备份；否则下一次收藏会把整份收藏历史覆盖成一条。
+    try { if (fs.existsSync(FAV_LOG)) fs.renameSync(FAV_LOG, `${FAV_LOG}.corrupt-${Date.now()}`) } catch {}
+    return { items: [] }
+  }
+}
+const save = (d) => {
+  try {
+    fs.mkdirSync(path.dirname(FAV_LOG), { recursive: true })
+    const tmp = `${FAV_LOG}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(d, null, 2))
+    fs.renameSync(tmp, FAV_LOG)
+  } catch {}
+}
 const selfMid = String(cfg.self?.mid ?? '')
 
 // 2026-10-20：收藏分四类（对应"我收藏它是为了什么"那四个答案）
@@ -73,7 +91,7 @@ if (opt.list) {
 
 // ── 取她的默认收藏夹 id ────────────────────────────────────
 async function defaultFavId() {
-  const r = await fetch(`https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=${selfMid}`, { headers: H })
+  const r = await fetch(`https://api.bilibili.com/x/v3/fav/folder/created/list-all?up_mid=${selfMid}`, { signal: AbortSignal.timeout(60000), headers: H })
   const j = await r.json()
   const list = j.data?.list ?? []
   const pick = list.find((f) => /默认/.test(f.title)) ?? list[0]
@@ -83,7 +101,7 @@ async function defaultFavId() {
 
 // ── 取 aid + 标题 ────────────────────────────────────────
 async function videoInfo(bv) {
-  const r = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bv}`, { headers: H })
+  const r = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bv}`, { signal: AbortSignal.timeout(60000), headers: H })
   const j = await r.json()
   if (j.code !== 0) throw new Error(`取视频信息失败：code=${j.code} ${j.message ?? ''}`)
   return { aid: j.data.aid, title: String(j.data.title ?? ''), up: String(j.data.owner?.name ?? '') }
@@ -94,7 +112,7 @@ function checkRules({ bv, reason, better, kind }) {
   const d = load()
   const items = d.items ?? []
   if (!reason || String(reason).trim().length < 6) return '理由太短（≥6 字）—— 说不清为什么留，就不收 ✗'
-  const todayCount = items.filter((x) => new Date(x.at).toLocaleDateString('sv-SE') === today()).length
+  const todayCount = items.filter((x) => dayOf(x.at) === today()).length
   if (todayCount >= 3) return `今天已经收了 ${todayCount} 条（上限 3）—— 剩下的明天再说 ✓`
   const same = items.find((x) => x.bv === bv)
   if (same) {
@@ -132,7 +150,7 @@ const fav = await defaultFavId()
 console.log(`[fav] ${bv}  「${info.title.slice(0, 44)}」  @${info.up}`)
 console.log(`  理由：${reason}`)
 console.log(`  类别：${String(opt.kind ?? '') || inferKind(reason)}（可选 --kind 想学|想再看|和我有关|以后要提 覆盖）`)
-console.log(`  收藏夹：「${fav.title}」（media_id=${fav.id}）· 今天第 ${(load().items ?? []).filter((x) => new Date(x.at).toLocaleDateString('sv-SE') === today()).length + 1}/3 条`)
+console.log(`  收藏夹：「${fav.title}」（media_id=${fav.id}）· 今天第 ${(load().items ?? []).filter((x) => dayOf(x.at) === today()).length + 1}/3 条`)
 
 if (!GO && !DRY) { console.error('✗ 必须给 --dry 或 --go'); process.exit(2) }
 if (DRY) { console.log('  [dry] 未写入 ✓ 确认后把 --dry 换成 --go'); process.exit(0) }
@@ -144,7 +162,7 @@ const body = new URLSearchParams({
   del_media_ids: '',
   csrf: String(cred.bili_jct ?? ''),
 })
-const r = await fetch('https://api.bilibili.com/x/v3/fav/resource/deal', {
+const r = await fetch('https://api.bilibili.com/x/v3/fav/resource/deal', { signal: AbortSignal.timeout(60000),
   method: 'POST',
   headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' },
   body: body.toString(),

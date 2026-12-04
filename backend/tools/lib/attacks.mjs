@@ -12,19 +12,18 @@
 import { accountBili, biliState, biliStateDir } from './state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
+import { dayKey } from '../../../src/day-key.mjs'
+import { writeStateJson } from './state-paths.mjs'
 
 const HOME = process.env.USERPROFILE || process.env.HOME || '.'
 export const FILE = biliState('attacks.json')
-export const today = () => new Date().toLocaleDateString('sv-SE')
+export const today = () => dayKey()
 
 export function loadAll() {
   try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch { return {} }
 }
 export function saveAll(all) {
-  try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true })
-    fs.writeFileSync(FILE, JSON.stringify(all, null, 2) + '\n')
-  } catch {}
+  try { writeStateJson(FILE, all) } catch {}
 }
 
 function dayOf(all, date) {

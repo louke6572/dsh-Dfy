@@ -14,7 +14,7 @@
 //   node reply-draft.mjs list [--json]
 //   node reply-draft.mjs drop <id>
 //   node reply-draft.mjs take <id>        （插件审批时用：取出参数并从队列删掉）
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -39,7 +39,7 @@ const load = () => {
   try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); return { items: Array.isArray(j.items) ? j.items : [] } }
   catch { return { items: [] } }
 }
-const save = (o) => { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify(o, null, 2) + '\n') }
+const save = (o) => writeStateJson(FILE, o)
 
 if (cmd === 'add') {
   const { oid, bvid, root, parent, who, message, src } = opt

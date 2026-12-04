@@ -40,7 +40,11 @@ export function createBilibiliComponent(deps) {
     let enabled = true;
     try {
       const data = JSON.parse(fs.readFileSync(path.join(unifiedDir, 'config.json'), 'utf8'));
-      enabled = data?.platforms?.start?.bili !== false;
+      // 模块停用 / 只桌宠时，B站→QQ 的分享与动态也不该继续（和 host 侧
+      // platformStartEnabled 同一口径；否则页面关了、群里还在发）。
+      enabled = data?.platforms?.start?.bili !== false
+        && data?.petOnly !== true
+        && data?.modules?.bili !== false;
     } catch {}
     startCache = { at: now, enabled };
     return enabled;
@@ -57,8 +61,11 @@ export function createBilibiliComponent(deps) {
     const shareGroups = groupList(cfg.biliBridge.share.groups.length ? cfg.biliBridge.share.groups : cfg.allow?.groups);
     const dynamicsGroups = groupList(cfg.biliBridge.dynamics.groups.length ? cfg.biliBridge.dynamics.groups : cfg.allow?.groups);
     if (cfg.biliBridge.memory.enabled) {
-      void memory.refresh({ force: true });
-      refreshTimer = setInterval(() => { void memory.refresh(); }, cfg.biliBridge.memory.refreshIntervalMs);
+      if (startedByUnified()) void memory.refresh({ force: true });
+      refreshTimer = setInterval(() => {
+        if (!startedByUnified()) return;
+        void memory.refresh();
+      }, cfg.biliBridge.memory.refreshIntervalMs);
       refreshTimer.unref?.();
     }
     if (cfg.biliBridge.dynamics.enabled && dynamicsGroups.length) {
@@ -68,6 +75,7 @@ export function createBilibiliComponent(deps) {
         sendToQQ,
         groups: dynamicsGroups,
         isReady: () => isGatewayReady() === true,
+        isEnabled: () => startedByUnified(),
         intervalMs: cfg.biliBridge.dynamics.pollIntervalMs,
         selfName: memory.selfName?.() ?? '',
       });

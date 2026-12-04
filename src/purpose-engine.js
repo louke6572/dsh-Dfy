@@ -18,6 +18,7 @@
  *   · 本文件负责「该不该轮到」「这次想做什么」「让她怎么说」。
  */
 import { dayKey } from './day-key.mjs';
+import { isSameTopic } from './text-topic.mjs';
 
 export const PURPOSE_STATE_VERSION = 1;
 
@@ -50,6 +51,24 @@ export const DEFAULT_PURPOSE_CONFIG = Object.freeze({
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const BJ_OFFSET_MS = 8 * 3600_000;
+
+/** 北京时间（UTC+8）口径：和 dayKey 同源，不依赖运行环境时区。 */
+function bjDate(ms) {
+  return new Date(Number(ms) + BJ_OFFSET_MS);
+}
+function bjDay(ms) {
+  const d = bjDate(ms);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+function bjHm(ms) {
+  const d = bjDate(ms);
+  return clockText(d.getUTCHours(), d.getUTCMinutes());
+}
+function bjMd(ms) {
+  const d = bjDate(ms);
+  return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -94,8 +113,14 @@ export function parseClock(value, fallback = '08:00') {
 }
 
 function minutesOfDay(at) {
-  const d = new Date(at);
-  return d.getHours() * 60 + d.getMinutes();
+  const d = bjDate(at);
+  return d.getUTCHours() * 60 + d.getUTCMinutes();
+}
+
+/** now 所在北京日的 hh:mm 对应的时间戳。 */
+function bjTimeOnDay(now, hh, mm) {
+  const d = bjDate(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hh, mm, 0, 0) - BJ_OFFSET_MS;
 }
 
 /** 安静时段是否包含 now；quietStart === quietEnd 视为不启用。 */
@@ -112,10 +137,9 @@ export function inQuietHours(now, config = DEFAULT_PURPOSE_CONFIG) {
 /** 下一个「安静结束」时刻（严格晚于 now）。 */
 export function quietEndAfter(now, config = DEFAULT_PURPOSE_CONFIG) {
   const end = parseClock(config.quietEnd, '08:30');
-  const d = new Date(now);
-  d.setHours(end.hh, end.mm, 0, 0);
-  while (d.getTime() <= now) d.setDate(d.getDate() + 1);
-  return d.getTime();
+  let target = bjTimeOnDay(now, end.hh, end.mm);
+  while (target <= now) target += DAY;
+  return target;
 }
 
 /** 下一天的起点（安静结束优先；没设安静时段就取次日 00:05）。 */
@@ -123,10 +147,9 @@ export function nextDayStartAfter(now, config = DEFAULT_PURPOSE_CONFIG) {
   const start = parseClock(config.quietStart, '23:30');
   const end = parseClock(config.quietEnd, '08:30');
   if (start.text !== end.text) return quietEndAfter(now, config);
-  const d = new Date(now);
-  d.setHours(0, 5, 0, 0);
-  while (d.getTime() <= now) d.setDate(d.getDate() + 1);
-  return d.getTime();
+  let target = bjTimeOnDay(now, 0, 5);
+  while (target <= now) target += DAY;
+  return target;
 }
 
 export function normalizePurposeConfig(input = {}, { ownerQQ = '' } = {}) {
@@ -442,6 +465,7 @@ export function applyPurposeOutcome(state, {
     kind: clip(memo?.kind || planned?.kind || '', 20),
     need,
     action,
+    topic: clip(planned?.topic || '', 40),
     emotion: emotion || planned?.emotion || '',
     purpose: state.lastPurpose,
     text: state.lastText,
@@ -757,6 +781,36 @@ export function isDuplicateText(text, history = [], threshold = 0.55) {
     if (textSimilarity(target, h.purpose || '') >= threshold) return true;
     if (textSimilarity(target, h.planned || '') >= threshold) return true;
     if (h.text && textSimilarity(target, h.text) >= threshold) return true;
+  }
+  return false;
+}
+
+/**
+ * 这句话是不是「最近已经主动说过」。
+ *
+ * 和 isDuplicateText 的区别：
+ *   · 只看 sent（真正发出去的），silent/failed 不算已经说过；
+ *   · 除了字面相似，还比对话题词——「中午吃没吃饭」和「中午吃饭了吗」字面相似度
+ *     只有 0.3 左右，但话题完全一样，必须拦住；
+ *   · 默认只看 24 小时内，过了冷却期可以重新提。
+ */
+export function isRepeatedOutreach(text, history = [], {
+  now = Date.now(),
+  withinMs = 24 * HOUR,
+  threshold = 0.55,
+} = {}) {
+  const target = String(text ?? '').trim();
+  if (!target) return false;
+  for (const h of history) {
+    if (!h || h.outcome !== 'sent') continue;
+    const at = Number(h.at) || 0;
+    if (!at || now - at > withinMs) continue;
+    for (const prev of [h.text, h.purpose, h.planned]) {
+      const body = String(prev ?? '').trim();
+      if (!body) continue;
+      if (textSimilarity(target, body) >= threshold) return true;
+      if (target.length <= 40 && body.length <= 40 && isSameTopic(target, body)) return true;
+    }
   }
   return false;
 }
@@ -1811,14 +1865,21 @@ export function selectPurpose({
   lastMasterAt = 0,
   random = Math.random,
 } = {}) {
-  const recent = (Array.isArray(history) ? history : []).slice(-10);
+  // 只把最近 24 小时真正发出去的拿出来做去重；silent/failed 不算「已经说过」。
+  // 以前取最近 10 条（不限时间、不看 outcome），既可能误伤，也可能因为计划文案不同
+  // 而放过同一话题——用户看到的「一天问四次吃没吃饭」就是这么漏出去的。
+  const recent = (Array.isArray(history) ? history : [])
+    .filter((h) => h && h.outcome === 'sent' && Number(h.at) && now - Number(h.at) <= 24 * HOUR)
+    .slice(-10);
   const query = normalizeDrives(drives);
   const hoursSinceMaster = lastMasterAt > 0 ? Math.max(0, (now - lastMasterAt) / HOUR) : 24;
   const candidates = [];
   const add = (item, weight, fromPending) => {
     const text = clip(item?.text, 120);
     if (!text) return;
-    if (isDuplicateText(text, recent)) return;
+    // 实际发过的句子 + 同一话题都要拦：不能只看「计划文案」是否相似。
+    if (isRepeatedOutreach(text, recent, { now })) return;
+    if (item?.topic && recent.some((h) => h && String(h.topic || '') === String(item.topic))) return;
     // 同一个目标已经主动说过：就算换了措辞也不重复。
     if (item?.goalId && recent.some((h) => h && h.goalId === item.goalId)) return;
     // 同一件 B站 视频 / 同一条记忆已经用过：就算措辞不同也换一个，别复读。
@@ -1957,22 +2018,16 @@ function relTime(at, now = Date.now()) {
     const ahead = -diff;
     if (ahead < MINUTE) return '马上';
     if (ahead < HOUR) return `${Math.max(1, Math.round(ahead / MINUTE))} 分钟后`;
-    const d = new Date(t);
-    const today = new Date(now);
-    const tomorrow = new Date(now + DAY);
-    if (d.toDateString() === today.toDateString()) return `今天 ${clockText(d.getHours(), d.getMinutes())}`;
-    if (d.toDateString() === tomorrow.toDateString()) return `明天 ${clockText(d.getHours(), d.getMinutes())}`;
-    return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${clockText(d.getHours(), d.getMinutes())}`;
+    if (bjDay(t) === bjDay(now)) return `今天 ${bjHm(t)}`;
+    if (bjDay(t) === bjDay(now + DAY)) return `明天 ${bjHm(t)}`;
+    return `${bjMd(t)} ${bjHm(t)}`;
   }
   if (diff < MINUTE) return '刚刚';
   if (diff < HOUR) return `${Math.max(1, Math.round(diff / MINUTE))} 分钟前`;
   if (diff < 12 * HOUR) return `${Math.max(1, Math.round(diff / HOUR))} 小时前`;
-  const d = new Date(t);
-  const today = new Date(now);
-  if (d.toDateString() === today.toDateString()) return `今天 ${clockText(d.getHours(), d.getMinutes())}`;
-  const yesterday = new Date(now - DAY);
-  if (d.toDateString() === yesterday.toDateString()) return `昨天 ${clockText(d.getHours(), d.getMinutes())}`;
-  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${clockText(d.getHours(), d.getMinutes())}`;
+  if (bjDay(t) === bjDay(now)) return `今天 ${bjHm(t)}`;
+  if (bjDay(t) === bjDay(now - DAY)) return `昨天 ${bjHm(t)}`;
+  return `${bjMd(t)} ${bjHm(t)}`;
 }
 
 export function formatMaterialLine(material, now = Date.now()) {
@@ -2017,10 +2072,10 @@ export function buildPurposePrompt({
   const lines = [];
   const owner = String(ownerName || '').trim() || '主人';
   const uin = String(ownerUin || '').replace(/[^\d]/g, '');
-  const clock = new Date(now);
-  const week = ['日', '一', '二', '三', '四', '五', '六'][clock.getDay()];
+  const clock = bjDate(now);
+  const week = ['日', '一', '二', '三', '四', '五', '六'][clock.getUTCDay()];
   lines.push('【主动找主人 · 目的回合】');
-  lines.push(`现在是 ${localDateKey(now)} ${clockText(clock.getHours(), clock.getMinutes())}（周${week}）。没有人叫你，也不是在回复谁——这是你自己想找${owner}说话的一刻。`);
+  lines.push(`现在是 ${localDateKey(now)} ${clockText(clock.getUTCHours(), clock.getUTCMinutes())}（周${week}）。没有人叫你，也不是在回复谁——这是你自己想找${owner}说话的一刻。`);
   lines.push('');
 
   // 驱动状态不是「心情报告」，只是告诉她此刻更容易被什么打动。
@@ -2101,11 +2156,15 @@ export function buildPurposePrompt({
   }
 
   const recent = (Array.isArray(history) ? history : [])
-    .filter((h) => h && (h.purpose || h.text) && h.outcome === 'sent')
-    .slice(-3);
+    .filter((h) => h && h.outcome === 'sent' && (h.text || h.purpose)
+      && Number(h.at) && now - Number(h.at) <= 24 * HOUR)
+    .slice(-5);
   if (recent.length) {
-    lines.push('【最近你已经主动说过，别重复】');
-    lines.push(...recent.map((h) => `- ${relTime(h.at, now)}：${clip(h.purpose || h.text, 60)}`));
+    lines.push('【最近 24 小时你已经主动说过，别重复】');
+    // 必须展示实际发出去的话（h.text），而不是「目的备忘」：
+    // 计划从「关心」换成「分享」时，备忘完全不同，但模型可能还是发同一句。
+    lines.push(...recent.map((h) => `- ${relTime(h.at, now)}：${clip(h.text || h.purpose, 80)}`));
+    lines.push('（同一话题 24 小时内不要再说第二遍；尤其不要反复问「吃了吗 / 吃饭了吗 / 睡了吗 / 在干嘛」这类万能寒暄。只能想到说过的话题，就写【状态】跳过，不要硬发。）');
     lines.push('');
   }
 

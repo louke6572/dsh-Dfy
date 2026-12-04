@@ -11,7 +11,7 @@
 //     热评           → "看完的人怎么看"（长文本、质量高）
 //     画面抽帧       → "长什么样"（界面/动作/梗；由模型看图补语义）
 //   最后一步（读图 + 合成结论）**必须由模型完成**，本脚本只负责把素材备齐、对齐、标好采样率与噪声。
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, DSH_HOME } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -69,7 +69,7 @@ const cred = JSON.parse(fs.readFileSync(accountBili('credentials.json'), 'utf8')
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const cookie = `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3}`
 const H = { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/`, cookie }
-const jget = async (u) => (await fetch(u, { headers: H })).json()
+const jget = async (u) => (await fetch(u, { signal: AbortSignal.timeout(60000), headers: H })).json()
 
 // WBI（与其它脚本一致）
 const MIXIN_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52]
@@ -82,7 +82,7 @@ const wbi = (params) => {
     .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(String(k === 'wts' ? wts : params[k]).replace(/[!'()*]/g, ''))}`).join('&')
   return `${q}&w_rid=${crypto.createHash('md5').update(q + mixin).digest('hex')}`
 }
-const shots = path.join((process.env.USERPROFILE || process.env.HOME || '/'), '.dsh', 'shots')
+const shots = path.join(DSH_HOME, 'shots')
 fs.mkdirSync(path.join(shots, 'covers'), { recursive: true })
 fs.mkdirSync(path.join(shots, 'subs'), { recursive: true })
 
@@ -99,7 +99,7 @@ if (d.desc) console.log(`简介: ${d.desc.replace(/\n+/g, ' / ').slice(0, 300)}`
 // ── ② 封面 ──
 const coverFile = path.join(shots, 'covers', `${bvid}.jpg`)
 try {
-  const r = await fetch(d.pic, { headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
+  const r = await fetch(d.pic, { signal: AbortSignal.timeout(60000), headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
   fs.writeFileSync(coverFile, Buffer.from(await r.arrayBuffer()))
   console.log(`\n══════════ ② 封面 ══════════\n${coverFile}（交给 read_image 看）`)
 } catch (e) { console.log(`\n封面下载失败：${e.message}`) }
@@ -110,7 +110,7 @@ let body = []
 if (subs.length) {
   const pick = subs.find((s) => s.lan === 'ai-zh') ?? subs.find((s) => s.lan === 'zh-CN') ?? subs[0]
   const url = String(pick.subtitle_url).startsWith('http') ? pick.subtitle_url : 'https:' + pick.subtitle_url
-  const r = await fetch(url, { headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
+  const r = await fetch(url, { signal: AbortSignal.timeout(60000), headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
   if (r.ok) { try { body = (JSON.parse(await r.text()).body ?? []) } catch {} }
 }
 const subFile = path.join(shots, 'subs', `${bvid}-debrief.txt`)
@@ -135,7 +135,7 @@ const subAt = (t) => {
 console.log(`\n══════════ ④ 弹幕热区（观众在哪炸了）══════════`)
 let danmaku = []
 try {
-  const r = await fetch(`https://comment.bilibili.com/${cid}.xml`, { headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
+  const r = await fetch(`https://comment.bilibili.com/${cid}.xml`, { signal: AbortSignal.timeout(60000), headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
   const buf = Buffer.from(await r.arrayBuffer())
   let xml = buf.toString('utf8')
   // ⚠️ 2026-10-14：该接口返回**不带 content-encoding 头的 deflate 流**（fetch 不自动解 → 拿到二进制）

@@ -24,11 +24,12 @@ const num = (v, fallback) => {
   return Number.isFinite(n) ? n : fallback;
 };
 
-/** 每天 0 点（本地时区）。 */
+/**
+ * 每天 0 点（北京时间）。
+ * 和 dayKey / msUntilNextLocalDay 必须同一个口径；用本机时区会让日限额在错误的时间重置。
+ */
 export function localDayStart(now = Date.now()) {
-  const d = new Date(now);
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  return dayStartMs(now);
 }
 
 /**

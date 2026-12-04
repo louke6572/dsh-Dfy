@@ -20,7 +20,7 @@ import { createDiagnosticsRoutes } from '../backend/lib/routes/diagnostics.js';
 import { createSnowLumaRoutes } from '../backend/lib/routes/snowluma.js';
 import { createConsoleExtrasRoutes } from '../backend/lib/routes/console-extras.js';
 import { createModuleRoutes } from '../backend/lib/routes/modules.js';
-import { isPetOnlyBlockedPath } from '../backend/lib/modules.js';
+import { isPetOnlyBlockedPath, moduleForPath } from '../backend/lib/modules.js';
 import { createBiliTiebaRoutes } from '../backend/lib/routes/bili-tieba.js';
 import { createPlatformRoutes } from '../backend/lib/routes/platforms.js';
 
@@ -443,6 +443,24 @@ test('角色路由：回档按序停桥、回滚、重启并恢复生物钟', as
   assert.deepEqual(calls.filter((item) => Array.isArray(item)), [['prepare', false], ['restore', 'c1', 'slot-a']]);
 });
 
+test('角色路由：回档中途失败也会把桥接与生物钟拉回来', async () => {
+  const { deps, calls } = makeCharacterDeps({
+    restoreCharacterSnapshot: () => { throw new Error('snapshot broken'); },
+  });
+  const { out, json } = makeRes();
+  const routes = createCharacterRoutes({ ...deps, json });
+
+  await routes.handleCharacters(
+    { method: 'POST', body: { action: 'restore', id: 'c1', slot: 'bad' } },
+    {},
+  );
+  assert.equal(out.status, 400);
+  assert.match(out.body.error, /snapshot broken/);
+  const order = calls.filter((item) => typeof item === 'string');
+  assert.ok(order.includes('startBridge'), '失败后必须重启桥接');
+  assert.ok(order.includes('startScheduler'), '失败后必须恢复生物钟');
+});
+
 function makeMemoryDeps(overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-dfy-memory-'));
   const stateDir = path.join(dir, 'state');
@@ -721,6 +739,30 @@ test('模块路由：停用 QQ/抖音会停对应运行时，未知模块 400', 
   assert.deepEqual(calls, ['stopBridge', 'douyinStop']);
 });
 
+test('模块路由：停用/启用桌宠会停/启目的引擎', async () => {
+  const calls = [];
+  let saved = null;
+  const { out, json } = makeRes();
+  const routes = createModuleRoutes({
+    capabilityRegistry: { snapshot: () => ({}), switchTo: async () => ({}), runContract: async () => ({}), resetStats: () => ({}) },
+    moduleList: () => [{ id: 'pet' }],
+    readUnified: () => ({ config: saved ?? {} }),
+    saveUnified: (patch) => { saved = patch; },
+    readJsonBody: async (req) => req.body ?? {},
+    json,
+    douyinStop: async () => {},
+    stopBridge: async () => {},
+    pluginLog: () => {},
+    petPurpose: { start: () => calls.push('start'), stop: () => calls.push('stop') },
+  });
+
+  await routes.handleModules({ method: 'POST', body: { id: 'pet', enabled: false } }, {});
+  assert.deepEqual(saved, { modules: { pet: false } });
+  await routes.handleModules({ method: 'POST', body: { id: 'pet', enabled: true } }, {});
+  assert.deepEqual(saved, { modules: { pet: true } });
+  assert.deepEqual(calls, ['stop', 'start']);
+});
+
 test('模块路由：只桌宠模式停所有集成运行时，关闭后恢复生物钟', async () => {
   const calls = [];
   let saved = null;
@@ -762,6 +804,13 @@ test('只桌宠模式：只放行桌宠与桌宠自己的配置接口', () => {
   }
   // /models 不能被 /mode 误伤
   assert.equal(isPetOnlyBlockedPath(`${api}/models`, api), false);
+});
+
+test('模块路由映射：记忆卡属于角色模块，不被记忆同步停用误伤', () => {
+  const api = '/dsh-surfcore/api';
+  assert.equal(moduleForPath(`${api}/memory`, api), 'memory');
+  assert.equal(moduleForPath(`${api}/memory-card`, api), 'characters');
+  assert.equal(moduleForPath(`${api}/memory-card/full`, api), 'characters');
 });
 
 function makeBiliTiebaDeps(overrides = {}) {

@@ -22,6 +22,7 @@ import fs from 'node:fs'
 import { config } from '../lib/config.mjs'
 import path from 'node:path'
 import { makeHeaders, pullFeed, resolveLatestReply, ME, OWNER } from '../lib/msgfeed.mjs'
+import { beijingHourMin } from '../../../src/day-key.mjs'
 
 const args = process.argv.slice(2)
 const get = (k, d) => {
@@ -37,8 +38,8 @@ function defaultMinutes() {
   const wins = Array.isArray(config().night?.windows) && config().night.windows.length
     ? config().night.windows
     : [{ start: '20:00', end: '24:00' }]
-  const now = new Date()
-  const nowMin = now.getHours() * 60 + now.getMinutes()
+  const bj = beijingHourMin()
+  const nowMin = bj.hour * 60 + bj.minute
   for (const w of wins) {
     const [sh, sm] = String(w.start ?? '20:00').split(':').map(Number)
     const [eh, em] = String(w.end ?? '24:00').split(':').map(Number)

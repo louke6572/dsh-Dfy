@@ -24,7 +24,7 @@ function cookieOf(c) {
 /** 视频的 UP 主 mid */
 export async function ownerOf(bvid) {
   try {
-    const j = await (await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid, {
+    const j = await (await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid, { signal: AbortSignal.timeout(60000),
       headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/' },
     })).json()
     return String(j?.data?.owner?.mid ?? '')
@@ -40,7 +40,7 @@ export async function findVideoDynamic(bvid, upMid, pages = 2) {
     const u = `https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${upMid}${offset}`
     let j = {}
     try {
-      j = await (await fetch(u, {
+      j = await (await fetch(u, { signal: AbortSignal.timeout(60000),
         headers: { 'user-agent': UA, referer: `https://space.bilibili.com/${upMid}/dynamic`, cookie: cookieOf(c) },
       })).json()
     } catch { return null }
@@ -62,7 +62,7 @@ export async function createForward(origId, text) {
   fd.append('csrf', String(c.bili_jct))
   fd.append('csrf_token', String(c.bili_jct))
   fd.append('type', '1')
-  const r = await fetch('https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/create', {
+  const r = await fetch('https://api.vc.bilibili.com/dynamic_svr/v1/dynamic_svr/create', { signal: AbortSignal.timeout(60000),
     method: 'POST',
     headers: { 'user-agent': UA, referer: REF, cookie: cookieOf(c) },
     body: fd,
@@ -82,7 +82,7 @@ export async function verifyForward(id, bvid) {
     const c = cred()
     const mid = String(c.mid ?? '')
     if (!mid) return { ok: false, why: '凭据缺少 mid，请先扫码登录 B站' }
-    const j = await (await fetch(`https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${mid}`, {
+    const j = await (await fetch(`https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${mid}`, { signal: AbortSignal.timeout(60000),
       headers: { 'user-agent': UA, referer: `https://space.bilibili.com/${mid}/dynamic`, cookie: cookieOf(c) },
     })).json()
     const it = (j.data?.items ?? []).find((x) => String(x.id_str) === String(id))

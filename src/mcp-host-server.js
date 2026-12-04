@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { effectiveQqConfigFile } from './config-locate.js';
+import { DSH_HOME, effectiveQqConfigFile } from './config-locate.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -45,6 +45,23 @@ function loadConfig() {
 
 function getConfig() {
   return loadConfig();
+}
+
+/**
+ * 模块/只桌宠闸门。
+ *
+ * MCP 工具直接调 backend/lib/douyin.js，不经过 HTTP 路由，所以模块中心停用
+ * 或打开只桌宠模式时，接口 410 了但工具仍然能用。这里在 MCP 入口补同一道闸。
+ * 配置读不到时 fail-open（不因为一次读盘失败就让所有工具不可用）。
+ */
+function moduleGate(id) {
+  try {
+    const file = path.join(DSH_HOME, 'surfcore', 'config.json');
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (raw?.petOnly === true) return '只桌宠模式已开启：抖音工具不可用';
+    if (raw?.modules && raw.modules[id] === false) return `模块「${id}」已停用，抖音工具不可用`;
+  } catch { /* 配置缺失/损坏时 fail-open */ }
+  return '';
 }
 
 function getHostConfig() {
@@ -98,6 +115,8 @@ server.tool(
 // 和贴吧的理由一样：QQ 会话没有本地 shell，也不能开浏览器；
 // 抖音必须走已经开着的专用 Edge（登录态在那儿），所以做成 MCP 工具由宿主代跑。
 const runDouyin = async (name, args) => {
+  const blocked = moduleGate('douyin');
+  if (blocked) throw new Error(blocked);
   const mod = await import('../backend/lib/douyin.js');
   if (name === 'douyin_status') return mod.douyinStatus();
   if (name === 'douyin_open') return mod.douyinOpen();

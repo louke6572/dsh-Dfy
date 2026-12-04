@@ -66,22 +66,28 @@ export function createBiliDynamicsSync({
   sendToQQ,
   groups = [],
   isReady = () => true,
+  isEnabled = () => true,
   intervalMs = 180_000,
   selfName = '',
 }) {
   const stateFile = path.join(stateDir, 'bili-dynamics-state.json');
   const cacheFile = path.join(stateDir, 'bili-dynamics-cache.json');
   let timer = null;
+  let initialTimer = null;
   let running = false;
   let started = false;
 
   function loadState() {
     const raw = readJson(stateFile, null);
     if (!raw || typeof raw !== 'object') return { version: 1, baselineAt: 0, seen: {}, lastPollAt: 0 };
+    const seen = raw.seen && typeof raw.seen === 'object' && !Array.isArray(raw.seen) ? raw.seen : null;
+    const baselineAt = Number(raw.baselineAt) || 0;
+    // 有基线但 seen 丢了（旧格式/半截写入）时不能当成“全是新动态”：
+    // 否则一次状态损坏会把最近 300 条历史动态全灌进群里。退回重新建基线。
     return {
       version: 1,
-      baselineAt: Number(raw.baselineAt) || 0,
-      seen: raw.seen && typeof raw.seen === 'object' ? raw.seen : {},
+      baselineAt: seen && Object.keys(seen).length ? baselineAt : 0,
+      seen: seen ?? {},
       lastPollAt: Number(raw.lastPollAt) || 0,
     };
   }
@@ -96,6 +102,8 @@ export function createBiliDynamicsSync({
 
   async function pollOnce({ initial = false } = {}) {
     if (running) return { ok: false, skipped: true };
+    // 模块停用 / 只桌宠 / B站 启动开关关闭：不再轮询，更不往群里发动态。
+    if (!isEnabled()) return { ok: false, skipped: true, why: 'B站 已关闭' };
     if (!isReady()) return { ok: false, skipped: true, why: 'QQ 未就绪' };
     running = true;
     try {
@@ -170,7 +178,8 @@ export function createBiliDynamicsSync({
     started = true;
     const ms = Math.max(60_000, Number(intervalMs) || 180_000);
     // 启动先探一次：首次只建基线，避免把旧动态灌进群。
-    setTimeout(() => { void pollOnce(); }, 8_000);
+    initialTimer = setTimeout(() => { initialTimer = null; void pollOnce(); }, 8_000);
+    initialTimer.unref?.();
     timer = setInterval(() => { void pollOnce(); }, ms);
     timer.unref?.();
     log(`[B站动态] 已启动：每 ${Math.round(ms / 1000)} 秒检查一次 → ${groups.length} 个群`);
@@ -179,6 +188,8 @@ export function createBiliDynamicsSync({
   function stop() {
     if (timer) clearInterval(timer);
     timer = null;
+    if (initialTimer) clearTimeout(initialTimer);
+    initialTimer = null;
     started = false;
   }
 

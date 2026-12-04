@@ -11,11 +11,11 @@ fs.mkdirSync(outDir, { recursive: true })
 
 for (const bv of process.argv.slice(2)) {
   try {
-    const d = await (await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bv}`, { headers: H })).json()
+    const d = await (await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bv}`, { signal: AbortSignal.timeout(60000), headers: H })).json()
     if (d.code !== 0) { console.log(`${bv}: code=${d.code} ${d.message}`); continue }
     const v = d.data
     const cover = path.join(outDir, `${bv}.jpg`)
-    const img = await fetch(v.pic, { headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/' } })
+    const img = await fetch(v.pic, { signal: AbortSignal.timeout(60000), headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/' } })
     fs.writeFileSync(cover, Buffer.from(await img.arrayBuffer()))
     console.log(`\n===== ${bv} =====`)
     console.log(`标题: ${v.title}`)

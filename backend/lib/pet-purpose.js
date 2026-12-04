@@ -29,6 +29,7 @@ import {
   evaluatePurposeTick,
   formatMaterialLine,
   formGoalHypotheses,
+  isRepeatedOutreach,
   markPurposeDelivered,
   markPurposeSkip,
   minePurposeSeeds,
@@ -39,6 +40,7 @@ import {
   summarizePurposeState,
 } from '../../src/purpose-engine.js';
 import { activeBiliDir, activeMemoryPaths } from '../../src/character-persona.js';
+import { beijingClockText } from '../../src/day-key.mjs';
 import { personaPromptBlock } from '../../src/persona-state.js';
 import { learningPromptBlock } from '../../src/learning-profile.js';
 import { QQ_STATE_DIR } from './paths.js';
@@ -73,10 +75,13 @@ function clip(text, max = 120) {
 export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = () => {}, callBridge = null } = {}) {
   let stateCache = null;
   let stateFile = '';
+  let stateMtime = 0;
   let running = false;
   let lastTickAt = 0;
   let lastError = '';
   let timer = null;
+  let initialTimer = null;
+  let stopped = false;
   let fallbackAt = 0;
   let lastFallback = null;
   let lastFocusLogAt = 0;
@@ -110,9 +115,18 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
     return chat.purposeStateFile();
   }
 
+  function fileMtime() {
+    try { return fs.statSync(stateFile).mtimeMs || 0; } catch { return 0; }
+  }
+
   function loadState() {
     const nextFile = resolveStateFile();
-    if (stateCache && stateFile === nextFile) return stateCache;
+    // 和 QQ 载体共用同一个状态文件：对方（桥接进程）写过之后必须重读，
+    // 否则切回桌宠时会拿着几天前的 countToday/nextFireAt/history 继续用。
+    if (stateCache && stateFile === nextFile) {
+      const mtime = fileMtime();
+      if (!mtime || mtime === stateMtime) return stateCache;
+    }
     stateFile = nextFile;
     const raw = readJson(stateFile, null);
     const state = normalizePurposeState(raw, Date.now());
@@ -123,6 +137,7 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
     }
     ensurePurposeSchedule(state, { now: Date.now(), config: purposeConfig().config });
     stateCache = state;
+    stateMtime = fileMtime();
     return state;
   }
 
@@ -131,6 +146,7 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
     try {
       fs.mkdirSync(path.dirname(stateFile), { recursive: true });
       writeJsonAtomic(stateFile, state);
+      stateMtime = fileMtime();
     } catch (error) {
       lastError = `写目的状态失败：${String(error?.message ?? error).slice(0, 120)}`;
       pluginLog('[pet-purpose]', lastError);
@@ -316,7 +332,7 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
 
     const selected = selection.purpose;
     const userLines = [];
-    userLines.push(`【现在】${new Date().toLocaleString('zh-CN', { hour12: false })}。没人叫你，是你自己想找${owner.name}说句话。`);
+    userLines.push(`【现在】${beijingClockText()}（北京时间）。没人叫你，是你自己想找${owner.name}说句话。`);
     const needLabel = NEED_LABELS[selected?.need] || selected?.need || '';
     const actionLabel = ACTION_LABELS[selected?.action] || selected?.action || '';
     const emotionLabel = EMOTION_LABELS[selected?.emotion] || selected?.emotion || '';
@@ -413,6 +429,7 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
 
   /** 跑一轮桌宠主动搭话。force=true 时跳过排程/安静时段/空闲判断（设置页「试一次」）。 */
   async function runOnce({ force = false, previewOnly = false } = {}) {
+    if (stopped) return { ok: false, reason: 'stopped' };
     if (running) return { ok: false, reason: 'busy' };
     const p = purposeConfig();
     if (!p.chatEnabled) return { ok: false, reason: 'chat-disabled', error: '桌宠对话已关闭' };
@@ -447,7 +464,10 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
             dshReady: true,
             paused: false,
             ownerAllowed: true,
-            busy: running,
+            // 这里问的是「主人是不是正在跟她聊」，不是「本轮是否正在跑」。
+            // 以前误传了 running（进入函数后恒为 true），evaluate 每次都判成 busy，
+            // 桌宠载体的自动主动搭话实际一次都不会出发（只有设置页「试一次」能发）。
+            busy: false,
             ownerIdleMs: ownerIdleMs(now),
             friendOk: true,
             budgetBlocked,
@@ -528,6 +548,17 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
       // 模型偶尔会带引号/名字前缀/半句解释；气泡和语音都只要那句话。
       text = text.replace(/^["“「『]([\s\S]*)["”」』]$/, '$1').trim();
       text = text.replace(/^(小肥鱼|我|她)\s*[:：]\s*/, '').trim();
+      // 生成后硬拦截：和最近 24 小时真正发出去的话同话题/同句子，就不发。
+      // QQ 载体这条链路是「投提示词给 agent」，只能靠提示词约束；桌宠这里是直接生成，
+      // 所以可以在投递前确定性拦住，避免同一句「中午吃没吃饭」反复弹。
+      if (text && isRepeatedOutreach(text, state.history, { now: Date.now() })) {
+        applyPurposeOutcome(state, {
+          now: Date.now(), config: p.config, outcome: 'silent', text: '', planned: selection.purpose,
+        });
+        saveState(state);
+        pluginLog(`[pet-purpose] 跳过重复话题：${text.slice(0, 50)}`);
+        return { ok: false, reason: 'duplicate-topic', selected: selection.purpose };
+      }
       if (!text) {
         applyPurposeOutcome(state, {
           now: Date.now(), config: p.config, outcome: 'silent', text: '', planned: selection.purpose,
@@ -536,6 +567,14 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
         return { ok: false, reason: 'silent', selected: selection.purpose };
       }
 
+      // 模型调用可能跨过 stop()（插件热重载/卸载）：生成完再确认一次，避免卸载后还弹气泡。
+      if (stopped) {
+        applyPurposeOutcome(state, {
+          now: Date.now(), config: p.config, outcome: 'silent', text: '', planned: selection.purpose,
+        });
+        saveState(state);
+        return { ok: false, reason: 'stopped', selected: selection.purpose };
+      }
       const delivered = await chat.proactive({ text, modality: p.modality, purpose: selection.purpose });
       if (!delivered.ok) {
         applyPurposeOutcome(state, {
@@ -589,6 +628,8 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
   }
 
   async function tick() {
+    // stop() 之后初始 3 秒补跑 timer 仍可能排队；不挡的话插件卸载后还会生成并推一条气泡。
+    if (stopped) return;
     const p = purposeConfig();
     if (p.carrier !== 'pet' || p.config.enabled === false || !p.chatEnabled) return;
     if (focusNow()) {
@@ -615,20 +656,25 @@ export function createPetPurposeService({ chat, tokenBudget = null, pluginLog = 
 
   function start() {
     if (timer) return;
+    stopped = false;
     const p = purposeConfig();
     if (p.carrier === 'pet') {
       const next = loadState().nextFireAt;
-      pluginLog(`[pet-purpose] 已启动：载体=桌宠，形式=${p.modality}，下次 ${next ? new Date(next).toLocaleString() : '未排定'}`);
+      pluginLog(`[pet-purpose] 已启动：载体=桌宠，形式=${p.modality}，下次 ${next ? beijingClockText(next) : '未排定'}`);
     }
     timer = setInterval(() => { void tick(); }, TICK_MS);
     timer.unref?.();
     // DSH 重启 / 插件重载后别等满一分钟：桌宠在线且到点就立刻走一轮；离线则尽早回落 QQ。
-    setTimeout(() => { void tick(); }, 3000).unref?.();
+    initialTimer = setTimeout(() => { initialTimer = null; void tick(); }, 3000);
+    initialTimer.unref?.();
   }
 
   function stop() {
+    stopped = true;
     if (timer) clearInterval(timer);
     timer = null;
+    if (initialTimer) clearTimeout(initialTimer);
+    initialTimer = null;
   }
 
   return {

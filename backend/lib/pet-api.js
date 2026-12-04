@@ -112,11 +112,16 @@ export function createPetApiService({ chat, purpose, petService, stateDir, petRo
     const expected = token();
     if (!expected) return false;
     if (header && safeEqual(header, expected)) return true;
-    // 仅音频路由接受 URL 里的短时效令牌（<audio> 无法带 x-pet-token 头）
+    // 仅音频路由接受 URL 里的令牌（<audio> 无法带 x-pet-token 头）：
+    //   · at   —— 短时效音频令牌（/tts 返回的新口径）；
+    //   · token —— 旧的常驻令牌（pet-chat 的对话历史/事件里仍用它拼 audio.url）。
+    // 只认 at 会让桌宠对话语音全部 401、只能退回系统朗读（2026-12 体检）。
     const pathname = String(url?.pathname ?? '');
     if (pathname.startsWith(`${API_PREFIX}/audio/`) || pathname.includes('/audio/')) {
       const at = String(url?.searchParams?.get('at') ?? '');
       if (at && readAudioToken(at)) return true;
+      const legacy = String(url?.searchParams?.get('token') ?? '');
+      if (legacy && safeEqual(legacy, expected)) return true;
     }
     return false;
   }

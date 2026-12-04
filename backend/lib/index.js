@@ -491,7 +491,7 @@ export function apply(ctx) {
     runMemoryCardMaintenance, syncQqToBili,
     platformStartState, platformStartEnabled,
     invalidateScheduler: () => { scheduler?.invalidate?.(); },
-    retireScheduler: async () => { await scheduler?.retire?.(); scheduler = null; },
+    retireScheduler: retireSchedulerNow,
     resetSchedulerIdle: (reason) => { schedulerStatus = idleSchedulerStatus(reason); return schedulerStatus; },
     startSchedulerNow,
     stopBridge, startBridge, restartBridge, currentDshUrl,
@@ -639,8 +639,10 @@ export function apply(ctx) {
   const { handleCapabilities, handleModules } = createModuleRoutes({
     capabilityRegistry, moduleList, readUnified, saveUnified,
     readJsonBody, json, douyinStop, stopBridge, pluginLog,
-    isPetOnly, stopSchedulerNow, startSchedulerNow, douyinImStop,
+    isPetOnly, stopSchedulerNow, retireScheduler: retireSchedulerNow, startSchedulerNow, douyinImStop,
     astrbotStop: () => astrbotSupervisor.stop(),
+    scheduleDouyinImResume,
+    petPurpose,
   });
 
   // ── 组件更新（2026-10-26 用户要求）──────────────────────────────────────
@@ -738,6 +740,9 @@ export function apply(ctx) {
     // 只桌宠模式：所有平台都不自动启动（同样不改用户的 platforms.start 偏好，
     // 关掉总闸后按原设置恢复）。
     if (petOnlyOn()) return false;
+    // 模块中心停用的平台也不能跑后台服务：以前只隐藏页面/拦接口，
+    // B站 生物钟仍会按 platforms.start 自动启动并继续发动态。
+    if (!isModuleEnabled(readUnified().config, id)) return false;
     // 模块中心停用的平台不自动启动；但**不改用户的 platforms.start 偏好**，
     // 这样重新启用模块后会自动恢复（以前停用模块会写 start=false，而启用只写
     // modules=true，导致 QQ 永久不再自动启动、界面里也没有入口恢复）。
@@ -783,6 +788,7 @@ export function apply(ctx) {
         cwd: os.homedir(),
         sessionId,
         tokenBudget,
+        moduleEnabled: (id) => isModuleEnabled(readUnified().config, id),
         log: (message) => pluginLog(message),
       });
       schedulerStatus = { running: true, disabled: false, reason: '', startedAt: new Date().toISOString(), lastError: null, lastTickAt: null, sessionId };
@@ -801,6 +807,21 @@ export function apply(ctx) {
     scheduler = null;
     schedulerStatus = { running: false, startedAt: null, lastError: null, lastTickAt: null };
     if (wasRunning) pluginLog('生物钟已停止');
+    return { ok: true, wasRunning, scheduler: schedulerStatus };
+  }
+  /**
+   * 停生物钟 + 取消在途回合。
+   * 关平台/开只桌宠模式必须用这条：只 stop 的话，本轮已经投给 DSH 的回合
+   * 仍会把消息发出去（用户刚关开关却还收到一条）。
+   */
+  async function retireSchedulerNow() {
+    const wasRunning = Boolean(scheduler && schedulerStatus.running);
+    try { await scheduler?.retire?.(); } catch (error) {
+      pluginLog('生物钟取消在途回合失败：', String(error?.message ?? error));
+    }
+    scheduler = null;
+    schedulerStatus = { running: false, startedAt: null, lastError: null, lastTickAt: null };
+    if (wasRunning) pluginLog('生物钟已停止（含在途回合）');
     return { ok: true, wasRunning, scheduler: schedulerStatus };
   }
   startSchedulerNow();
@@ -923,6 +944,7 @@ export function apply(ctx) {
     await memoryCardIdle();
     const wasRunning = skipPlatform ? false : (await bridgeStatus()).running;
     let schedulerWasRunning = !skipPlatform && Boolean(scheduler && schedulerStatus.running);
+    let bridgeStopped = false;
     try {
       if (schedulerWasRunning) {
         try { await scheduler?.retire?.(); } catch (error) { pluginLog('切换角色：停 B站 会话失败：', error?.message ?? error); }
@@ -937,6 +959,7 @@ export function apply(ctx) {
           startSchedulerNow();
           throw new Error(`切换失败：QQ 桥接没停下来（${stopped.error || stopped.message || '未知原因'}）`);
         }
+        bridgeStopped = true;
       }
       // 到这里两个平台都停了：给旧角色拍切换前存档，然后原子换指针。
       if (current) beforeSwitchSnapshot(current.id);
@@ -963,6 +986,12 @@ export function apply(ctx) {
       };
     } catch (error) {
       pluginLog('角色切换失败：', error?.message ?? error);
+      // 换指针/写状态失败时桥接已经被停掉：不拉回来，用户会看到角色没换成功、
+      // 但 QQ 和 B站 一直停着，只能重启 DSH。
+      if (bridgeStopped && wasRunning) {
+        try { await startBridge({ dshWebUrl: currentDshUrl() }); }
+        catch (restartError) { pluginLog('角色切换失败后重启桥接失败：', restartError?.message ?? restartError); }
+      }
       if (schedulerWasRunning && (!scheduler || !schedulerStatus.running)) startSchedulerNow();
       throw error;
     }
@@ -2434,7 +2463,9 @@ export function apply(ctx) {
   }, 60_000);
   qqBridgeHostTimer.unref?.();
   // 目的机制（桌宠载体）：carrier=pet 时由这里每 60 秒 tick；carrier=qq 时它自己会退出。
-  try { petPurpose.start(); } catch (error) { pluginLog('[pet-purpose] 启动失败：', String(error?.message ?? error)); }
+  try {
+    if (isModuleEnabled(readUnified().config, 'pet')) petPurpose.start();
+  } catch (error) { pluginLog('[pet-purpose] 启动失败：', String(error?.message ?? error)); }
 
   // 启动后异步做的事（不阻塞插件激活）
   void maybeAutoStartBridge();
@@ -2448,22 +2479,24 @@ export function apply(ctx) {
   // 抖音的自动轮次跟 B站 生物钟分开：B站 没登录时生物钟不启动，
   // 但抖音是独立的第四个平台，必须按自己的时段走。
   const douyinTimer = setInterval(() => {
-    if (petOnlyOn()) return;
+    if (petOnlyOn() || !isModuleEnabled(readUnified().config, 'douyin')) return;
     douyinAutoTick().catch(() => {});
   }, 60_000);
   douyinTimer.unref?.();
   const douyinStartupTimer = setTimeout(() => {
-    if (petOnlyOn()) return;
+    if (petOnlyOn() || !isModuleEnabled(readUnified().config, 'douyin')) return;
     douyinAutoTick().catch(() => {});
   }, 25_000);
   douyinStartupTimer.unref?.();
   // 旧的浏览器私信方案已退役：只有显式打开 legacyBrowser 时才继续跑（默认走 douyin-im）。
-  const legacyBrowserChat = !petOnlyOn() && readUnified().config?.douyin?.chat?.legacyBrowser === true;
+  const legacyBrowserChat = !petOnlyOn() && isModuleEnabled(readUnified().config, 'douyin')
+    && readUnified().config?.douyin?.chat?.legacyBrowser === true;
   const douyinChatTimer = legacyBrowserChat ? setTimeout(() => { douyinChatResume().catch(() => {}); }, 35_000) : null;
   douyinChatTimer?.unref?.();
   // 旧的群聊守护：同样只在 legacyBrowser 模式下工作，避免和 douyin-im 重复回复。
   const douyinChatWatchdog = legacyBrowserChat ? setInterval(async () => {
     try {
+      if (petOnlyOn() || !isModuleEnabled(readUnified().config, 'douyin')) return;
       if (readUnified().config?.douyin?.chat?.enabled !== true) return;
       const chatState = await douyinChatStatus();
       if (chatState?.running || chatState?.starting) return;
@@ -2477,7 +2510,7 @@ export function apply(ctx) {
   douyinChatWatchdog?.unref?.();
   // 新方案：douyin-im 长连接（不用浏览器）。开关开着且登录过就自动恢复。
   // 只桌宠模式下不恢复任何抖音连接。
-  if (!petOnlyOn()) {
+  if (!petOnlyOn() && isModuleEnabled(readUnified().config, 'douyin')) {
     scheduleDouyinImResume();
     // 调试用：IM 目录里有 selftest.flag 时，启动后自动验证一次「消息 → DSH 会话 → 回复」。
     scheduleDouyinImSelftest();

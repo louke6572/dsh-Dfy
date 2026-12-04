@@ -24,7 +24,7 @@ try {
   const miss = ['sessdata', 'bili_jct'].filter((k) => !c[k] || !String(c[k]).trim())
   if (miss.length) { credNote = `缺字段：${miss.join(', ')}` }
   else {
-    const nav = await (await fetch('https://api.bilibili.com/x/web-interface/nav', {
+    const nav = await (await fetch('https://api.bilibili.com/x/web-interface/nav', { signal: AbortSignal.timeout(60000),
       headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/', cookie: `SESSDATA=${c.sessdata}; bili_jct=${c.bili_jct}; buvid3=${c.buvid3}` },
     })).json()
     credOk = nav.code === 0 && !!nav.data?.isLogin

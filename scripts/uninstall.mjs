@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { detectProfile } from './detect-profile.mjs';
+import { writeFileAtomic } from '../src/atomic-write.mjs';
 
 const argv = process.argv.slice(2);
 const APPLY = argv.includes('--yes');
@@ -144,7 +145,8 @@ if (pkg) {
   }
   if (JSON.stringify(next) !== JSON.stringify(pkg)) {
     try {
-      fs.writeFileSync(profilePkgFile, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+      // 半截 package.json 会让 DSH 起不来；卸载也必须原子写。
+      writeFileAtomic(profilePkgFile, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644 });
       done.push('profile 包清单已清理');
     } catch (error) {
       failures.push(`写 ${profilePkgFile} 失败：${error.message}`);
@@ -162,7 +164,7 @@ if (hasPatchBlock) {
     if (!skipping) out.push(line);
   }
   try {
-    fs.writeFileSync(patchFile, `${out.join('\n').trimEnd()}\n`, 'utf8');
+    writeFileAtomic(patchFile, `${out.join('\n').trimEnd()}\n`, { mode: 0o644 });
     done.push('cordis.patch.yml 托管区块已移除');
   } catch (error) {
     failures.push(`写 ${patchFile} 失败：${error.message}`);

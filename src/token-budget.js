@@ -21,7 +21,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { dayKey } from './day-key.mjs';
+import { dayKey, dayStartMs } from './day-key.mjs';
 import { writeJsonFileAtomic } from './atomic-write.mjs';
 
 export const BUDGET_VERSION = 1;
@@ -194,10 +194,9 @@ export function normalizeUsage(input) {
   return out;
 }
 
+/** 每天 0 点（北京时间）；和 dayKey 同一口径，不能用本机时区。 */
 export function localDayStart(now = Date.now()) {
-  const d = new Date(Number(now));
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
+  return dayStartMs(now);
 }
 
 /**

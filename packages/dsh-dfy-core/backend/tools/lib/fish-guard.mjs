@@ -15,6 +15,7 @@
  *   实际是根本没识别到鱼。现在所有抓取都会带 credentials.json 的 cookie。
  */
 import { biliState } from './state-paths.mjs'
+import { dayKey } from '../../../src/day-key.js'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -196,7 +197,7 @@ function randomBetween(min, max) {
 }
 
 function today() {
-  return new Date().toLocaleDateString('sv-SE')
+  return dayKey()
 }
 
 export function loadFishGuardState(file = FISH_GUARD_FILE) {
@@ -210,6 +211,9 @@ export function loadFishGuardState(file = FISH_GUARD_FILE) {
     state.fishGuardLog ??= []
     return state
   } catch {
+    // 文件存在但坏了：先备份。否则下一次 saveFishGuardState 会把「今天点过赞/
+    // 聚拢过谁」全部清零 → 同一楼重复评论、重复点赞。
+    try { if (fs.existsSync(file)) fs.renameSync(file, `${file}.corrupt-${Date.now()}`) } catch {}
     return { version: 1, liked: {}, gathered: {}, daily: {}, likeFailed: {}, fishGuardLog: [] }
   }
 }
@@ -230,7 +234,7 @@ export function saveFishGuardState(state, file = FISH_GUARD_FILE) {
       if (!at || new Date(at).getTime() < cutoff) delete state.likeFailed[key]
     }
     for (const key of Object.keys(state.daily ?? {})) {
-      if (key < new Date(cutoff).toLocaleDateString('sv-SE')) delete state.daily[key]
+      if (key < dayKey(cutoff)) delete state.daily[key]
     }
     // 鱼群检查记录：30 天 / 最多 50 条；给设置页「最近鱼群检查」用。
     if (Array.isArray(state.fishGuardLog)) {
@@ -238,7 +242,9 @@ export function saveFishGuardState(state, file = FISH_GUARD_FILE) {
         .filter((item) => item && item.at && new Date(item.at).getTime() >= cutoff)
         .slice(-50)
     }
-    fs.writeFileSync(file, JSON.stringify(state, null, 2) + '\n')
+    const tmp = `${file}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n')
+    fs.renameSync(tmp, file)
     return true
   } catch {
     return false

@@ -52,7 +52,7 @@ async function aidFromBvid(bv) {
   try {
     const headers = { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', referer: `https://www.bilibili.com/video/${bv}/` }
     if (cred) headers.cookie = `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}${cred.buvid3 ? `; buvid3=${cred.buvid3}` : ''}`
-    const res = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bv)}`, { headers })
+    const res = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bv)}`, { signal: AbortSignal.timeout(60000), headers })
     const json = await res.json()
     if (json?.code !== 0 || !json?.data?.aid) throw new Error(`view code=${json?.code ?? '?'} ${json?.message ?? ''}`)
     return String(json.data.aid)

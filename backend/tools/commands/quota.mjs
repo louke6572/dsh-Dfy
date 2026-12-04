@@ -12,11 +12,12 @@
 //   node quota.mjs allow "room:<房间号>"         往白名单加一项（也支持 --remove 删除）
 //
 // 约定：check 只挡"发言类"动作（comment / dynamic / danmaku）；读操作永远不受限。
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { config } from '../lib/config.mjs'
 import { freeLimits } from '../lib/limits.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 
 const FILE = biliState('quota.json')
 // 2026-10-22：四本账额度改成 bili.config.json 的 limits 段（设置页可改）。
@@ -36,7 +37,7 @@ const load = () => {
   //   以前 load 会把 quota.json 里固化的旧值盖在新配置上 → 设置页改了不生效且无提示 ✗
   return { ...DEFAULTS, log: Array.isArray(raw.log) ? raw.log : [] }
 }
-const save = (q) => { fs.mkdirSync(path.dirname(FILE), { recursive: true }); fs.writeFileSync(FILE, JSON.stringify({ log: q.log ?? [] }, null, 2) + '\n') }
+const save = (q) => writeStateJson(FILE, { log: q.log ?? [] })
 // ── 沉默衰减（2026-10-18 加，主人定）────────────────────────────────
 // 反馈的定义：**任何表态都算**（回她的评论 / 点赞 / 在微信里说一句 / 让她做点事…）
 // 都没有 = 沉默。沉默 ≥ silentAfterDays(3) 天开始扣：每天 -decayPerDay(1)，
@@ -46,12 +47,12 @@ const loadFeedback = () => { try { return JSON.parse(fs.readFileSync(FEEDBACK, '
 // 2026-10-20：按 BV 取视频标题（带本地缓存）—— 模块级，供 react 记录时用
 const TITLE_CACHE = biliState('liked-videos.json')
 const loadTitleCache = () => { try { return JSON.parse(fs.readFileSync(TITLE_CACHE, 'utf8')) } catch { return {} } }
-const saveTitleCache = (m) => { try { fs.writeFileSync(TITLE_CACHE, JSON.stringify(m, null, 2)) } catch {} }
+const saveTitleCache = (m) => { try { writeStateJson(TITLE_CACHE, m) } catch {} }
 async function titleOf(bv, cache) {
   if (!bv) return ''
   if (cache[bv]) return cache[bv]
   try {
-    const r = await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bv, {
+    const r = await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bv, { signal: AbortSignal.timeout(60000),
       headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.bilibili.com/' },
     })
     const j = await r.json()
@@ -61,7 +62,7 @@ async function titleOf(bv, cache) {
   } catch { return '' }
 }
 
-const saveFeedback = (f) => { fs.mkdirSync(path.dirname(FEEDBACK), { recursive: true }); fs.writeFileSync(FEEDBACK, JSON.stringify(f, null, 2) + '\n') }
+const saveFeedback = (f) => writeStateJson(FEEDBACK, f)
 /** 沉默天数：从来没反馈过就从"第一次分享"算；返回 { days, cap } */
 function silence() {
   const fb = loadFeedback()
@@ -82,11 +83,16 @@ function silence() {
   const asked = !!(fb.askedAt && (!fb.last || new Date(fb.askedAt) > new Date(fb.last)))
   return { days, last: fb.last, penalty, cap, band, asked, askedAt: fb.askedAt ?? null }
 }
-const today = () => new Date().toLocaleDateString('sv-SE')           // YYYY-MM-DD（本地时区）
+// 日期键统一北京时间（和 scheduler / token-budget 同一口径）；本机时区不是 UTC+8 时，
+// 用本机日期会让「额度按今天重置」和生物钟的「今天」错开几个小时。
+const today = () => dayKey()
 // ⚠️ 2026-10-18 修：账本里的 at 是 **UTC** ISO 串，`startsWith(today())` 拿本地日期去比 →
 //   本地 00:00–08:00 发的全被算成"昨天"（生物钟凌晨窗口正好踩在这条洞里 → 额度会凭空回血 ✗）
-//   → 统一先把时间戳转成本地日期再比。
-const dayOf = (at) => new Date(at).toLocaleDateString('sv-SE')
+//   → 统一先把时间戳转成日期再比。坏时间戳返回 ''（不会被算成今天）。
+const dayOf = (at) => {
+  const d = new Date(at)
+  return Number.isFinite(d.getTime()) ? dayKey(d) : ''
+}
 const usedToday = (q) => q.log.filter((x) => dayOf(x.at) === today()).length
 
 const argv = process.argv.slice(2)

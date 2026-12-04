@@ -88,8 +88,10 @@ export function createBridgeActions(deps) {
       return;
     }
     if (action === 'start-all') {
-      // 一键启动：按平台启动开关拉起 QQ 桥接 / B站生物钟；QQ 打开时才尝试打开 SnowLuma。
-      const starts = platformStartState();
+      // 一键启动：按**有效**启动状态拉起 QQ 桥接 / B站生物钟（模块停用 / 只桌宠时
+      // platformStartEnabled 为 false）。以前用原始偏好 platformStartState，
+      // 停用 QQ 模块后点「一键启动」仍会把桥接和 SnowLuma 拉起来。
+      const starts = { qq: platformStartEnabled('qq'), bili: platformStartEnabled('bili') };
       const status = await bridgeStatus();
       const stale = await bridgeStaleReason(status);
       const dshWebUrl = currentDshUrl();

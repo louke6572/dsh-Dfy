@@ -27,7 +27,7 @@ import { appendMemoryInboxEvent } from '../../src/memory-card.js';
 import { memoryCardPromptBlock } from './memory-card.js';
 import { createNekoStickers } from '../../src/nekowhale-stickers.mjs';
 import { prepareReply, hasMarkdownImage } from '../../src/outbound-reply.mjs';
-import { dayKey as shanghaiDayKey } from '../../src/day-key.mjs';
+import { dayKey as shanghaiDayKey, beijingClockText } from '../../src/day-key.mjs';
 import { recentCrossPlatformDigest } from '../../src/cross-platform-digest.mjs';
 import { createMemoryRecall } from '../../src/memory-recall.mjs';
 import { memeWikiPromptBlock } from '../../src/meme-wiki.js';
@@ -39,6 +39,20 @@ import { sendDouyinWebMessages } from './douyin-web-send.js';
 
 function dshHomeDir() {
   return process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+}
+
+/**
+ * 模块中心的「抖音」开关与只桌宠总闸。
+ *
+ * HTTP/MCP 都有闸门，但私信是长连接主动推事件，不走路由；不在这里再判一次的话，
+ * 模块停用后面板 410 了、私信还在照常回复。
+ */
+function douyinPlatformOn() {
+  try {
+    const cfg = readUnified()?.config ?? {};
+    if (cfg.petOnly === true) return false;
+    return cfg?.modules?.douyin !== false;
+  } catch { return true; }
 }
 
 /** 读 QQ 配置：表情、看图、记忆口径都跟 QQ 共用同一份设置。 */
@@ -144,6 +158,33 @@ const CONFIG_FILE = path.join(IM_DIR, 'config.json');
 const STATE_FILE = path.join(IM_DIR, 'state.json');
 const REPLIED_FILE = path.join(IM_DIR, 'replied.json');
 const WORKSPACE_DIR = path.join(IM_DIR, 'workspace');
+/**
+ * 每个抖音会话「跨平台近况」注入到哪个时间点。
+ * 和 QQ 桥接一样落盘：只放内存的话，DSH 每次重启后的第一条消息又会重放 12 小时近况。
+ */
+const DIGEST_WATERMARK_FILE = path.join(IM_DIR, 'digest-watermarks.json');
+const douyinDigestSinceAt = new Map();
+try {
+  const raw = JSON.parse(fs.readFileSync(DIGEST_WATERMARK_FILE, 'utf8'));
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const cutoff = Date.now() - 7 * 24 * 3600_000;
+    for (const [key, at] of Object.entries(raw)) {
+      if (Number(at) >= cutoff) douyinDigestSinceAt.set(key, Number(at));
+    }
+  }
+} catch { /* 第一次运行或文件损坏：按空水位处理 */ }
+let digestWatermarkSavedAt = 0;
+function saveDigestWatermarks(force = false) {
+  const now = Date.now();
+  if (!force && now - digestWatermarkSavedAt < 60_000) return;
+  digestWatermarkSavedAt = now;
+  const cutoff = now - 7 * 24 * 3600_000;
+  const out = {};
+  for (const [key, at] of douyinDigestSinceAt) {
+    if (Number(at) >= cutoff) out[key] = Number(at);
+  }
+  writeJson(DIGEST_WATERMARK_FILE, out);
+}
 
 const DEFAULT_CONFIG = {
   version: 1,
@@ -834,6 +875,19 @@ function memoryCardBlock(platform) {
   }
 }
 
+/**
+ * 记忆召回器必须跨轮复用。
+ * 以前每轮 new 一个，冷却表跟着重建 → 6 小时冷却形同虚设，同一件旧事每轮都能被召回。
+ * 角色切换会换记忆卡路径，这里按文件名失效重建。
+ */
+let memoryRecallCache = { cardFile: '', instance: null };
+function memoryRecallFor(cardFile) {
+  if (!memoryRecallCache.instance || memoryRecallCache.cardFile !== cardFile) {
+    memoryRecallCache = { cardFile, instance: createMemoryRecall({ cardFile }) };
+  }
+  return memoryRecallCache.instance;
+}
+
 /** 这一轮对话 → 统一记忆卡（和 QQ / B站 / 贴吧 / 桌宠同一条遗忘曲线）。 */
 function rememberConversation({ conversation, batch, reply }) {
   try {
@@ -1310,6 +1364,7 @@ async function handleMessage(event) {
     if (selfUid && String(event?.senderUid ?? '') === selfUid) return;
     const config = douyinImConfig();
     if (!config.enabled) return;
+    if (!douyinPlatformOn()) return;
     // 发送通道已被官方签名校验拦截：模型照跑也发不出去，直接跳过（状态面板里有原因）。
     if (runtime.sendBlocked) return;
     const conversation = conversationOf(event);
@@ -1383,6 +1438,9 @@ function enqueueReply({ event, conversation, text, allowed, messageId, delayMs =
 
 async function flushBatch({ conversation, batch }) {
   if (!batch.length || disposed) return;
+  // 队列里有最多 8 秒的「攒一攒」：期间用户可能刚停用抖音模块 / 打开只桌宠模式。
+  // 发送前再判一次，避免停用后还漏出一条回复。
+  if (!douyinPlatformOn()) return;
   const lines = batch
     .map((item) => `${senderNameOf(item.event)}：${item.text}`)
     .join('\n');
@@ -1390,19 +1448,37 @@ async function flushBatch({ conversation, batch }) {
   // 人格已经在 preset 的 system prompt 里，不进对话正文。
   const primedAt = Number(contextPrimed.get(conversation.key) ?? 0);
   const needFullContext = !primedAt || Date.now() - primedAt > 6 * 3600_000;
-  if (needFullContext) contextPrimed.set(conversation.key, Date.now());
+  // 距上次注入只补新事件：以前每次 6 小时重注都把同一段 12 小时近况重放一遍，
+  // 模型会以为这些事刚发生、反复接同一个话题。首次（0）仍按默认窗口。
+  // 水位以落盘值为准（跨 DSH 重启也生效），没有时退回本次进程的 contextPrimed。
+  const savedWatermark = Number(douyinDigestSinceAt.get(conversation.key) || 0);
+  const digestSince = needFullContext ? (savedWatermark || primedAt) : 0;
+  if (needFullContext) {
+    contextPrimed.set(conversation.key, Date.now());
+    douyinDigestSinceAt.set(conversation.key, Date.now() - 1000);
+    saveDigestWatermarks();
+  }
   // 情绪 / 口头禅 + 她自己看到的：和 QQ、桌宠同一份状态，别在抖音里变成另一个人。
   const personaBits = needFullContext ? [personaPromptBlock(), learningPromptBlock()].filter(Boolean) : [];
-  // 记忆卡：和 QQ / B站 / 贴吧 / 桌宠同一张卡。私聊给她全量（含 QQ 私事），
-  // 群聊只给「身份记忆 + 公开内容」那一版——群里有外人，不能把私聊细节带出去。
-  const memoryBlock = needFullContext ? memoryCardBlock(conversation.isGroup ? 'bili' : 'qq') : '';
+  // 记忆卡：抖音私聊的对端可能是任何人，不是 QQ 私聊的「主人」。
+  // 按记忆可见性的失败关闭约定，公开与私聊都只注入公开身份版；
+  // 本会话自己的私聊记忆由下面的 recall 按 conversationKey 限定召回。
+  const memoryBlock = needFullContext ? memoryCardBlock('bili') : '';
   // 跨平台近况：QQ/桌宠最近发生的事（公开信息；私聊细节不进公开场合）
   const crossDigest = needFullContext
-    ? recentCrossPlatformDigest({ inboxFile: activeMemoryPaths().inbox, limit: 10, includePrivate: false, excludePlatform: 'QQ' })
+    ? recentCrossPlatformDigest({ inboxFile: activeMemoryPaths().inbox, limit: 10, includePrivate: false, excludePlatform: 'QQ', sinceAt: digestSince })
     : '';
-  // 记忆召回：群聊是公开场合，按 platform='bili' 过滤，不把桌宠/私聊记录召回进群（隐私）；
-  // 私聊给全量。与上面 memoryCardBlock(isGroup?'bili':'qq') 同一口径。
-  const memoryRecallBlock = (() => { try { return createMemoryRecall({ cardFile: activeMemoryPaths().json }).promptBlock(batch.map((item) => item.text).join(' '), { platform: conversation.isGroup ? 'bili' : 'qq' }); } catch { return ''; } })();
+  // 记忆召回：只允许公开记忆 + 「本会话自己的记忆」。
+  // 不能按 platform='qq' 读全量——那会把 QQ 私聊和别的抖音私聊细节带回这个会话。
+  const conversationMemoryKey = `douyin:${conversation.key}`;
+  const memoryRecallBlock = (() => {
+    try {
+      return memoryRecallFor(activeMemoryPaths().json).promptBlock(
+        batch.map((item) => item.text).join(' '),
+        { platform: 'bili', key: conversation.key, conversationKey: conversationMemoryKey },
+      );
+    } catch { return ''; }
+  })();
   const mcpToolHint = '【可用工具】长期记忆：memory_remember 记重要的事、memory_search 检索过去（不要编造记不清的事）。表情：工具里有 sticker_search / sticker_send 时按需用。';
   // 梗百科：群里冒出生梗时先把那一条词条查好，别让模型硬猜（内置词库，不联网）
   const memeWikiBlock = memeWikiPromptBlock(lines, { key: conversation.key });
@@ -1428,6 +1504,8 @@ async function flushBatch({ conversation, batch }) {
   // 对话正文里不再重复注入身份/语气/语料——避免每轮刷一大段人格。
   const prompt = [
     `【抖音会话】${conversation.displayName || '未知会话'}${conversation.isGroup ? '（群聊）' : '（私聊）'}`,
+    // 抖音以前没有当前时间；模型只能从历史里猜，容易把旧消息当刚发生。
+    `【当前时间】${beijingClockText()}（北京时间；历史里的时间都是旧时间，不要当现在）`,
     memoryBlock,
     memoryRecallBlock,
     crossDigest,

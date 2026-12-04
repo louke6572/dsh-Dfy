@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { PRESETS, buildPatches, patchFileFor } from './build-agent-preset-patches.mjs';
+import { writeFileAtomic } from '../src/atomic-write.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -338,7 +339,9 @@ function patchProfilePackage(links) {
       log(`package.json removed legacy bundle: ${stale}`);
     }
   }
-  fs.writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`, 'utf8');
+  // profile package.json 是 DSH 启动的关键文件：写到一半被中断（关窗口/断电/杀进程）
+  // 就会留下半截 JSON，DSH 直接起不来。必须原子写。
+  writeFileAtomic(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`, { mode: 0o644 });
   log(`profile package.json ensured: ${pkgFile}`);
   // 只删除指向旧 bundle 的 junction，不碰真实目录；旧 bundle 已并入 surfcore。
   for (const stale of STALE_BUNDLES) {
@@ -409,7 +412,7 @@ function ensureLocalModeFile() {
   ensureDir(stateDir);
   // DSH 0.1.5 起不再有 'router-standard' preset；留空表示「用 DSH 自己声明的默认 preset」，
   // 由 bridge.js 的 resolvePresetName() 兜底（硬编码已下线的名字只会换来每次启动的误导性告警）。
-  fs.writeFileSync(modeFile, `${JSON.stringify({ mode: 'reserved2', closedAgentPreset: '' }, null, 2)}\n`, 'utf8');
+  writeFileAtomic(modeFile, `${JSON.stringify({ mode: 'reserved2', closedAgentPreset: '' }, null, 2)}\n`);
   log(`state/mode.json created with mode=reserved2 (fallback if DSH settings are not available)`);
 }
 

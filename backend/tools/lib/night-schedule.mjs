@@ -67,8 +67,9 @@ export function qualityByWindow(scores = {}, windows = [], { now = Date.now(), d
       const at = new Date(row?.at ?? 0).getTime()
       const score = Number(row?.score)
       if (!Number.isFinite(at) || at < cutoff || !Number.isFinite(score)) continue
-      const d = new Date(at)
-      const minute = d.getHours() * 60 + d.getMinutes()
+      // 评分按「北京时间的几分」归窗口，和窗口本身的口径保持一致。
+      const d = new Date(at + 8 * 3600_000)
+      const minute = d.getUTCHours() * 60 + d.getUTCMinutes()
       const w = windows.find((x) => windowContains(x, minute))
       if (!w) continue
       const cur = acc.get(w.label) ?? { sum: 0, count: 0 }

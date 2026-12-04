@@ -64,3 +64,22 @@ export function accountBili(...parts) {
 }
 
 export const BILI_CONFIG = process.env.SURFCORE_BILI_CONFIG || path.join(SURFCORE_DIR, 'bili.config.json')
+
+/**
+ * 原子写 JSON 状态（账本 / 缓存 / 计划）。
+ *
+ * 工具链是独立进程：直接 writeFileSync 时进程被杀（agent 超时、断电、Ctrl+C）
+ * 会留下半截 JSON，下一次读取回退默认值 → 额度/已读/待审记录被静默清零。
+ * 先写同目录临时文件再 rename，至少保证读侧只会看到旧文件或完整新文件。
+ */
+export function writeStateJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`)
+    fs.renameSync(tmp, file)
+  } catch (error) {
+    try { fs.unlinkSync(tmp) } catch { /* 临时文件可能没建出来 */ }
+    throw error
+  }
+}

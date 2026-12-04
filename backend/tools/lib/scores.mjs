@@ -6,23 +6,21 @@
 // 数据：~/.dsh/surfcore/bili/scores.json
 //   { "2026-10-21": [ { bv, score, reason, title, at } ] }
 // 同一天同一个 BV 重复打分 → 取**最高分**（不重复堆条目 ✓）
-import { accountBili, biliState, biliStateDir } from './state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from './state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
+import { dayKey } from '../../../src/day-key.mjs'
 
 const HOME = process.env.USERPROFILE || process.env.HOME || '.'
 export const FILE = biliState('scores.json')
-export const today = () => new Date().toLocaleDateString('sv-SE')
+export const today = () => dayKey()
 
 export function loadScores() {
   try { return JSON.parse(fs.readFileSync(FILE, 'utf8')) } catch { return {} }
 }
 
 export function saveScores(all) {
-  try {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true })
-    fs.writeFileSync(FILE, JSON.stringify(all, null, 2) + '\n')
-  } catch {}
+  try { writeStateJson(FILE, all) } catch {}
 }
 
 /** 记一次打分（同 BV 同日取最高） */

@@ -63,6 +63,7 @@ import {
 } from './media-inspect.js';
 import { writeJsonFileAtomic as writeJsonFileAtomicSync } from './atomic-write.mjs';
 import { createMemoryRecall } from './memory-recall.mjs';
+import { beijingClockText, beijingHour } from './day-key.mjs';
 import { noteIncoming, recordReply } from './chat-corpus.js';
 import { readAsrSettings, transcribeQqVoice } from './voice-asr.js';
 import { recentCrossPlatformDigest } from './cross-platform-digest.mjs';
@@ -878,8 +879,9 @@ async function main(options = {}) {
   // 同一会话 10 分钟内不重复注入同一段近况：每条消息都带一遍太占上下文。
   const learningInjectAt = new Map(); // key -> { text, at }
   function withSlangContext(promptText, key = '') {
-    const now = new Date();
-    const timeLine = `【当前时间】${now.toLocaleString('zh-CN', { hour12: false })}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）`;
+    // 统一北京时间的「当前时间」：本机时区不是 UTC+8（出差/云主机）时，
+    // 旧写法会让模型把晚上当白天、把昨天当今天；显式标注也能压住「拿历史旧时间当现在」。
+    const timeLine = `【当前时间】${beijingClockText()}（北京时间）`;
     const parts = [timeLine];
     const block = slang.context();
     if (block) parts.push(block);
@@ -2983,6 +2985,29 @@ async function main(options = {}) {
   const lastSenderLabel = new Map();
   // 每个会话的人设/记忆只注入一次（会话里已有历史），避免每轮重复塞几千字导致上下文爆炸
   const contextPrimed = new Map(); // key -> 注入时间
+  // 每个会话「跨平台近况」注入到哪个时间点：6 小时后重注时只带之后的新事件，
+  // 不再把 12 小时内同一段午饭/工作对话重放一遍（否则她会反复提同一个话题）。
+  // 落盘是为了跨桥接重启也生效：只放内存的话，每次重启后的第一轮又会重放 12 小时近况。
+  const DIGEST_WATERMARK_FILE = path.join(STATE_DIR, 'digest-watermarks.json');
+  const digestSinceAt = new Map(Object.entries((() => {
+    try {
+      const raw = JSON.parse(fs.readFileSync(DIGEST_WATERMARK_FILE, 'utf8'));
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    } catch { return {}; }
+  })()));
+  let digestWatermarkSavedAt = 0;
+  function saveDigestWatermarks(force = false) {
+    const now = Date.now();
+    if (!force && now - digestWatermarkSavedAt < 60_000) return;
+    digestWatermarkSavedAt = now;
+    // 只保留最近 7 天的会话水位，避免文件无限增长。
+    const cutoff = now - 7 * 24 * 3600_000;
+    const out = {};
+    for (const [key, at] of digestSinceAt) {
+      if (Number(at) >= cutoff) out[key] = Number(at);
+    }
+    try { writeJsonFileAtomicSync(DIGEST_WATERMARK_FILE, out); } catch { /* 写不了就只用内存 */ }
+  }
   let humanizeGateInstance = null;
   function humanizeGate() {
     humanizeGateInstance ||= createHumanizeGate({ tokenUsageFile: path.join(SURFCORE_DIR, 'token-usage-daily.json'), scope: 'qq', log });
@@ -3012,7 +3037,7 @@ async function main(options = {}) {
         return;
       }
       const file = await nekoStickers.download(item);
-      await sendMarkdownImage(key, `file:///${String(file).replace(/\\/g, '/')}`);
+      await sendMarkdownImage(key, `file:///${String(file).replace(/\\/g, '/')}`, { allowLocalFile: true });
       nekoStickers.markSent();
       nekoStickers.markRecent(item.id);
       noteSendSuccess(key);
@@ -3022,7 +3047,7 @@ async function main(options = {}) {
     }
   }
 
-  async function sendMarkdownImage(key, rawUrl) {
+  async function sendMarkdownImage(key, rawUrl, { allowLocalFile = false } = {}) {
     const [kind, id] = String(key ?? '').split(':');
     if (!['private', 'group'].includes(kind) || !/^\d{5,15}$/.test(String(id ?? ''))) throw new Error('未知会话');
     let bytes;
@@ -3058,11 +3083,20 @@ async function main(options = {}) {
       bytes = fs.readFileSync(found);
       stickerSent = true;
     } else {
+      // 模型回复里的 Markdown 图片只允许「表情引用 / 本机表情服务」，不能直接读任意本机文件：
+      // 群友可以用提示词注入让她输出 ![x](C:\...\凭据文件)，不拦就是把本机文件传上 QQ。
+      // 内部表情补发走 allowLocalFile=true，且只允许插件数据目录（收件箱/日志仍读不到）。
+      if (!allowLocalFile) throw new Error('模型回复里不允许直接引用本机文件路径（只接受图片/表情引用）');
       const file = rawUrl.startsWith('file://') ? new URL(rawUrl).pathname.replace(/^\/([A-Za-z]:)/, '$1') : rawUrl;
+      // 只允许插件数据目录内的真实文件（realpath 复核，挡 .. / 符号链接 / 盘符跳转）。
+      if (!isSafeLocalMediaPathImpl(file, SURFCORE_DIR)) throw new Error('本机图片只能从插件数据目录读取');
       bytes = fs.readFileSync(file);
     }
     if (!bytes?.length) return;
     if (bytes.length > 8 * 1024 * 1024) throw new Error('图片超过 8MB');
+    const accepted = acceptImageBuffer(bytes, '出站图片');
+    if (!accepted) throw new Error('出站内容不是有效图片（PNG/JPEG/GIF/WebP）');
+    bytes = accepted.buffer;
     const segment = { type: 'image', data: { file: 'base64://' + bytes.toString('base64') } };
     if (kind === 'private') await withTimeout(bot.sendPrivateMessage(Number(id), [segment]), SEND_TIMEOUT_MS, `QQ图片 ${key}`);
     else await withTimeout(bot.sendGroupMessage(Number(id), [segment]), SEND_TIMEOUT_MS, `QQ图片 ${key}`);
@@ -6176,7 +6210,14 @@ async function main(options = {}) {
       limit: isOwnerConv ? 6 : 5,
       includePrivate: isOwnerConv,
       excludePlatform: isOwnerConv ? '' : 'QQ',
+      // 只给上次注入之后的新事件；第一次注入（0）仍按默认 12 小时窗口。
+      sinceAt: Number(digestSinceAt.get(key) || 0),
     });
+    // 无论这次有没有新事件，都把水位推到当前：避免下一次全量注入把这段近况再放一遍。
+    if (key) {
+      digestSinceAt.set(key, Date.now() - 1000);
+      saveDigestWatermarks();
+    }
     // 合规硬规则已烘焙进三个 preset 的 persona 前缀（【…安全规则（最高优先级）】段），
     // 这里不再重复注入。
     const toolHint = '【可用工具】表情：要发表情时用 sticker_search 搜、sticker_send 取图，把它返回的 Markdown 图片行原样放进回复（桥接会转成 QQ 图片）；不要自己写 [sticker:名字] / [表情:名字] 这类标记，聊天端不认，会当普通文字发出去。不要把 qq_send_sticker / qq_list_stickers 当发表情的手段（聊天模式没有会话令牌，会被拒绝）。长期记忆：重要的事用 memory_remember 记下；想不起过去的事先用 memory_search 搜——搜不到就说记不清，不要编。';
@@ -8140,7 +8181,8 @@ async function main(options = {}) {
       const pendingThoughts = Array.isArray(st.pendingThoughts) ? st.pendingThoughts.filter((t) => t && (!t.expiresAt || Date.now() < Number(t.expiresAt))).length : 0;
       if (pendingThoughts > 0) prob = Math.min(1, prob * 1.4);
       if (st.lastAiReplyAt && Date.now() - Number(st.lastAiReplyAt) < 30 * 60 * 1000) prob *= 0.5;
-      const hour = new Date().getHours();
+      // 深夜降概率也按北京时间：本机时区不同会让「晚上少说话」在错误时段生效。
+      const hour = beijingHour();
       if (hour >= 23 || hour < 8) prob *= 0.3;
       const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
       const aiCount = recent.filter((m) => m && m.isSelf && Date.now() - Number(m.time || 0) < 60 * 60 * 1000).length;
@@ -8746,7 +8788,7 @@ async function main(options = {}) {
     // 群聊是公开场合：按 platform='bili' 过滤，绝不把桌宠/私聊记录召回进群（隐私）；
     // 私聊给全量。与上面 memoryCardBlock 的平台口径一致。
     let recallBlock = '';
-    try { recallBlock = memoryRecall.promptBlock(textContent, { platform: kind === 'group' ? 'bili' : 'qq' }); } catch { recallBlock = ''; }
+    try { recallBlock = memoryRecall.promptBlock(textContent, { platform: kind === 'group' ? 'bili' : 'qq', key }); } catch { recallBlock = ''; }
     const promptText = (recallBlock ? recallBlock + '\n\n' : '') + recentBlock + (roleHint ? roleHint + '\n\n' : '') + (biliRecall ? biliRecall + '\n\n' : '') + douyinHintFor(`${plainContent} ${textContent}`) + chimeInHint + mustReplyHint
       + (isOwner ? ownerMessageTag() : '')
       + peerAliasTagV2(key, isOwner)

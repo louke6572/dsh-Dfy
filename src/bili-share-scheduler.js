@@ -7,7 +7,7 @@
 //   · 分享过的素材 6 天内不再复用（除非池子不够）。
 import fs from 'node:fs';
 import path from 'node:path';
-import { dayKey } from './day-key.mjs';
+import { beijingClockText, beijingTimeOnDay, dayKey } from './day-key.mjs';
 
 const DEFAULT_TIMES = ['07:00', '11:00', '13:00', '15:00', '17:00', '19:00', '21:00', '23:00'];
 
@@ -23,18 +23,16 @@ function normalizeTimes(times) {
   return [...new Set(valid)].sort();
 }
 
+/** 下一次分享时刻：按北京时间算，和 dayKey/额度同一口径（不随本机时区漂移）。 */
 function nextOccurrence(now, times) {
+  const nowMs = now.getTime();
   for (const t of times) {
     const [hh, mm] = t.split(':').map(Number);
-    const d = new Date(now);
-    d.setHours(hh, mm, 0, 0);
-    if (d.getTime() > now.getTime() + 1000) return d;
+    const at = beijingTimeOnDay(nowMs, hh, mm);
+    if (at > nowMs + 1000) return new Date(at);
   }
-  const d = new Date(now);
-  d.setDate(d.getDate() + 1);
   const [hh, mm] = (times[0] ?? '07:00').split(':').map(Number);
-  d.setHours(hh, mm, 0, 0);
-  return d;
+  return new Date(beijingTimeOnDay(nowMs + 86_400_000, hh, mm));
 }
 
 export function buildSharePrompt(card, timeLabel, { mode = 'chat', cardSent = false } = {}) {
@@ -110,6 +108,7 @@ export function createBiliShareScheduler({
   const timeList = normalizeTimes(times);
   const stateFile = path.join(stateDir, 'bili-share-state.json');
   let timer = null;
+  let catchUpTimer = null;
   let running = false;
   let started = false;
 
@@ -176,7 +175,7 @@ export function createBiliShareScheduler({
     if (!memory) return { ok: false, why: '记忆模块未初始化' };
     const now = new Date();
     const dk = dateKey(now);
-    const slotKey = manual ? `${dk} manual ${now.toTimeString().slice(0, 5)}` : `${dk} ${timeLabel}`;
+    const slotKey = manual ? `${dk} manual ${beijingClockText(now).slice(11, 16)}` : `${dk} ${timeLabel}`;
     const st0 = readState();
     const already = Boolean(st0.lastSlots?.[slotKey]) || st0.lastSlot === slotKey;
     if (!manual && already) {
@@ -238,7 +237,7 @@ export function createBiliShareScheduler({
     const next = nextOccurrence(new Date(), timeList);
     const delay = Math.max(1000, next.getTime() - Date.now());
     timer = setTimeout(async () => {
-      const label = `${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
+      const label = beijingClockText(next).slice(11, 16);
       try { await fire(label); } catch (error) { log(`[B站分享] 定时异常：${error?.message ?? error}`); }
       scheduleNext();
     }, delay);
@@ -256,14 +255,13 @@ export function createBiliShareScheduler({
       const dk = dateKey(now);
       for (const t of timeList) {
         const [hh, mm] = t.split(':').map(Number);
-        const slot = new Date(now);
-        slot.setHours(hh, mm, 0, 0);
-        const delta = now.getTime() - slot.getTime();
+        const delta = now.getTime() - beijingTimeOnDay(now.getTime(), hh, mm);
         const st = readState();
         const key = `${dk} ${t}`;
         if (delta >= 0 && delta <= 10 * 60 * 1000 && !st.lastSlots?.[key] && st.lastSlot !== key) {
           log(`[B站分享] 启动补跑 ${t}（已过点 ${Math.round(delta / 60000)} 分钟）`);
-          setTimeout(() => { void fire(t); }, 1500).unref?.();
+          catchUpTimer = setTimeout(() => { catchUpTimer = null; void fire(t); }, 1500);
+          catchUpTimer.unref?.();
           break;
         }
       }
@@ -276,6 +274,8 @@ export function createBiliShareScheduler({
   function stop() {
     if (timer) clearTimeout(timer);
     timer = null;
+    if (catchUpTimer) clearTimeout(catchUpTimer);
+    catchUpTimer = null;
     started = false;
   }
 
@@ -298,7 +298,7 @@ export function createBiliShareScheduler({
     start,
     stop,
     fire,
-    fireNow: (opts = {}) => fire(new Date().toTimeString().slice(0, 5), { ...opts, manual: true }),
+    fireNow: (opts = {}) => fire(beijingClockText().slice(11, 16), { ...opts, manual: true }),
     status,
     buildSharePrompt,
   };

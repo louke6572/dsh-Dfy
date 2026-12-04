@@ -20,7 +20,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { accountBili, biliState } from '../lib/state-paths.mjs'
+import { accountBili, biliState, writeStateJson } from '../lib/state-paths.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 import { config } from '../lib/config.mjs'
 import { readWatchHistory } from '../lib/watch-history.mjs'
 import {
@@ -43,7 +44,7 @@ const PER = Math.max(1, Math.min(N, Number(opt.per ?? Math.max(2, Math.ceil(N / 
 const PAGES = Math.max(1, Math.min(3, Number(opt.pages ?? 3) || 3))
 const RECENT_DAYS = Math.max(0, Math.min(30, Number(opt['recent-days'] ?? 3) || 0))
 const SOURCE = String(opt.source ?? 'all')
-const SEED = String(opt.seed ?? new Date().toLocaleDateString('sv-SE'))
+const SEED = String(opt.seed ?? dayKey())
 const REMEMBER = opt['no-remember'] !== true
 
 const diary = biliState('whale-diary.md')
@@ -107,7 +108,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const H = { 'user-agent': UA, referer: 'https://search.bilibili.com/', cookie: `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3}` }
 const MIXIN_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52]
 const keyOf = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
-const nav = await (await fetch('https://api.bilibili.com/x/web-interface/nav', { headers: H })).json()
+const nav = await (await fetch('https://api.bilibili.com/x/web-interface/nav', { signal: AbortSignal.timeout(60000), headers: H })).json()
 const mixin = MIXIN_TAB.map((i) => (keyOf(nav.data?.wbi_img?.img_url ?? '') + keyOf(nav.data?.wbi_img?.sub_url ?? ''))[i]).join('').slice(0, 32)
 const wbi = (p) => {
   const wts = Math.round(Date.now() / 1000)
@@ -128,7 +129,7 @@ const plan = searchPlan(enabled, { seed: SEED, pages: [1, 2, 3].slice(0, PAGES) 
 for (const item of plan) {
   try {
     const params = wbi({ search_type: 'video', keyword: item.label, order: item.order, page: item.page })
-    const j = await (await fetch(`https://api.bilibili.com/x/web-interface/wbi/search/type?${params}`, { headers: H })).json()
+    const j = await (await fetch(`https://api.bilibili.com/x/web-interface/wbi/search/type?${params}`, { signal: AbortSignal.timeout(60000), headers: H })).json()
     searchRequests += 1
     for (const it of (j?.data?.result ?? [])) {
       pool.push({
@@ -150,14 +151,14 @@ console.error(`[搜索] ${plan.length} 个偏好 × 1 次（排序/页码按种�
 //   --source search（默认）| popular（热门）| rank（排行）| following（关注）| all
 const popularPage = 1 + (Number.parseInt(crypto.createHash('md5').update(`${SEED}|popular`).digest('hex').slice(0, 4), 16) % 3)
 async function fetchPopular() {
-  const j = await (await fetch(`https://api.bilibili.com/x/web-interface/popular?pn=${popularPage}&ps=20`, { headers: H })).json()
+  const j = await (await fetch(`https://api.bilibili.com/x/web-interface/popular?pn=${popularPage}&ps=20`, { signal: AbortSignal.timeout(60000), headers: H })).json()
   for (const it of (j?.data?.list ?? [])) {
     pool.push({ bv: String(it.bvid ?? ''), t: String(it.title ?? '').replace(/<[^>]+>/g, ''), d: Number(it.duration ?? 0),
       dm: toNum(it.stat?.danmaku), play: toNum(it.stat?.view), up: String(it.owner?.name ?? ''), kw: '热门' })
   }
 }
 async function fetchRank() {
-  const j = await (await fetch('https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all', { headers: H })).json()
+  const j = await (await fetch('https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all', { signal: AbortSignal.timeout(60000), headers: H })).json()
   for (const it of (j?.data?.list ?? []).slice(0, 20)) {
     pool.push({ bv: String(it.bvid ?? ''), t: String(it.title ?? '').replace(/<[^>]+>/g, ''), d: Number(it.duration ?? 0),
       dm: toNum(it.stat?.danmaku), play: toNum(it.stat?.view), up: String(it.owner?.name ?? ''), kw: '排行' })
@@ -165,7 +166,7 @@ async function fetchRank() {
 }
 // 关注的人发了什么（2026-10-18 加）：真人才会"刷关注"——只搜关键词等于只刷"搜索"，不像人
 async function fetchFollowing() {
-  const j = await (await fetch('https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=video&page=1', { headers: H })).json()
+  const j = await (await fetch('https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=video&page=1', { signal: AbortSignal.timeout(60000), headers: H })).json()
   if (j?.code !== 0) throw new Error(`code=${j?.code} ${j?.message ?? ''}`)
   for (const it of (j?.data?.items ?? [])) {
     const a = it?.modules?.module_author
@@ -235,8 +236,7 @@ if (REMEMBER && selection.picked.length) {
     const next = prunePickedMap(pickMap, { now: Date.now(), days: 60 })
     const at = new Date().toISOString()
     for (const item of selection.picked) if (item.bv) next[item.bv] = at
-    fs.mkdirSync(path.dirname(feedPicks), { recursive: true })
-    fs.writeFileSync(feedPicks, `${JSON.stringify({ version: 1, updatedAt: at, picks: next }, null, 2)}\n`)
+    writeStateJson(feedPicks, { version: 1, updatedAt: at, picks: next })
   } catch { /* 备忘写不进去不影响本次选题 */ }
 }
 

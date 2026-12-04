@@ -25,10 +25,11 @@
 //     窗口可以设四个，但不能醒四次（每次醒来都是一笔真开销）。
 //   · **有权利不看** —— 每次醒来独立掷 skipChance（默认 30%），"今天不想看"也是活人 ✓
 //   · **有上限** —— 条数 + 分钟数写死在配置里，防烧白饭。
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { config } from '../lib/config.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 import { loadScores } from '../lib/scores.mjs'
 import {
   buildNightSchedule, nextPendingSlot, markScheduleSlot, qualityByWindow, minToHHMM,
@@ -47,11 +48,12 @@ const TEST = argv.includes('--test')
 const testSecs = TEST ? Number(argv[argv.indexOf('--test') + 1] ?? 5) : 0
 
 const load = (f, dflt) => { try { return { ...dflt, ...JSON.parse(fs.readFileSync(f, 'utf8')) } } catch { return { ...dflt } } }
-const save = (f, o) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(o, null, 2) + '\n') }
-const today = () => new Date().toLocaleDateString('sv-SE')
+const save = (f, o) => writeStateJson(f, o)
+const today = () => dayKey()
 const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
 const parseHHMM = (s) => { const [h, m] = String(s).split(':').map(Number); return (h === 24 ? 1440 : h * 60) + (m || 0) }
-const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes() }
+// 和 backend/lib/scheduler.js 的 nowMin 同一口径（北京时间），否则计划窗口与 tick 判定会错位。
+const nowMin = () => { const d = new Date(Date.now() + 8 * 3600_000); return d.getUTCHours() * 60 + d.getUTCMinutes() }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const cfg = load(CFG, DEFAULTS)

@@ -155,6 +155,42 @@ if (atomicImpls.length) {
   }
 } else ok('原子写只有 atomic-write.js 一份实现，其它都是薄封装');
 
+// ── 2b) 工具链（backend/tools）的状态 JSON 也必须原子写 ─────────────────
+// 这些命令不是“开发者手动脚本”：B站生物钟里 agent 会在运行时调用它们。
+// 独立进程被超时杀掉时，直接 writeFileSync 会留下半截 JSON，下一次读侧
+// 回退默认值 → 额度/已读/待审记录被静默清零。
+const TOOL_DIRS = [
+  path.join(ROOT, 'backend', 'tools'),
+  path.join(ROOT, 'packages', 'dsh-dfy-core', 'backend', 'tools'),
+];
+const toolFiles = TOOL_DIRS.flatMap((d) => walk(d)).filter((f) => {
+  const r = rel(f);
+  return !r.includes('/verify/') && !r.includes('/docs/');
+});
+const toolAtomicOffenders = [];
+for (const file of toolFiles) {
+  const text = readAll(file);
+  const lines = text.split(/\r?\n/);
+  const re = /writeFileSync\s*\(/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const open = text.indexOf('(', m.index);
+    const close = matchingParen(text, open);
+    const call = close > 0 ? text.slice(m.index, close + 1) : '';
+    // 只查“状态 JSON”（写图片/字幕/脚本等输出文件不在此列）。
+    if (!/JSON\.stringify/.test(call)) continue;
+    const line = lineOf(text, m.index);
+    const after = lines.slice(line - 1, line + 8).join('\n');
+    if (/renameSync\s*\(/.test(after)) continue;   // tmp + rename
+    toolAtomicOffenders.push({ file: rel(file), line });
+  }
+}
+if (toolAtomicOffenders.length) {
+  for (const o of toolAtomicOffenders) {
+    fail(`[原子写] ${o.file}:${o.line} 工具链直接写状态 JSON；请用 state-paths.mjs 的 writeStateJson()`);
+  }
+} else ok('工具链状态 JSON 全部原子写（writeStateJson / tmp+rename）');
+
 // ── 3) 网络请求必须有超时 ────────────────────────────────────────────────
 // 断网 / 对端不响应时，裸 fetch 会永久挂起：扫码一直转圈、更新卡在「检查中」、
 // 点保存没反应。每个出口都必须带可取消的超时。
@@ -189,6 +225,28 @@ if (fetchOffenders.length) {
     fail(`[网络超时] ${o.file}:${o.line} fetch 没有超时（对端不响应时会永久挂起）；请加 signal: AbortSignal.timeout(ms)`);
   }
 } else ok('所有 fetch 都带超时或由调用方传入 signal');
+
+// 工具链同样要查：这些命令会被 agent 在运行时调用，裸 fetch 会把整轮拖住。
+const toolFetchOffenders = [];
+for (const file of toolFiles) {
+  const text = readAll(file);
+  const re = /(?<![\w$.])fetch\s*\(/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const line = lineOf(text, m.index);
+    if (isCommentLine(text.split(/\r?\n/)[line - 1] ?? '')) continue;
+    const open = text.indexOf('(', m.index);
+    const close = matchingParen(text, open);
+    const call = close > 0 ? text.slice(m.index, close + 1) : '';
+    if (/signal\s*:|AbortSignal|AbortController/.test(call)) continue;
+    toolFetchOffenders.push({ file: rel(file), line });
+  }
+}
+if (toolFetchOffenders.length) {
+  for (const o of toolFetchOffenders) {
+    fail(`[网络超时] ${o.file}:${o.line} 工具链 fetch 没有超时；请加 signal: AbortSignal.timeout(60000)`);
+  }
+} else ok('工具链 fetch 全部带超时');
 
 // ── 4) 记忆平台可见性：失败关闭 ──────────────────────────────────────────
 // 记忆卡/记忆召回都必须「只有明确传 qq 才给私聊全量」，其余一律公开块。

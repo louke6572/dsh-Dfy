@@ -16,6 +16,7 @@ import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { config } from '../lib/config.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 
 const argv = process.argv.slice(2)
 // 设置页的「日记总开关」真的生效（2026-10-18 修）：关掉就什么都不记
@@ -30,7 +31,7 @@ const HOME = (process.env.USERPROFILE || process.env.HOME || '/')
 const DIARY = biliState('whale-diary.md')
 const QUOTA = biliState('quota.json')
 const LOG = biliState('whale-log.jsonl')
-const today = () => new Date().toLocaleDateString('sv-SE')
+const today = () => dayKey()
 const hhmm = (iso) => String(iso).slice(11, 16)
 
 if (cmd === 'log') {
@@ -55,7 +56,7 @@ if (cmd === 'tail') {
 
 if (cmd === 'show' || !cmd) {
   const days = Number(opt.days ?? 1)
-  const since = new Date(Date.now() - (days - 1) * 86400000).toLocaleDateString('sv-SE')
+  const since = dayKey(Date.now() - (days - 1) * 86400000)
   const title = config().persona?.diaryTitle ?? '今日摘要'
   console.log(`════════ ${title}（${since} ~ ${today()}）════════\n`)
 

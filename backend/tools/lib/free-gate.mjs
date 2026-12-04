@@ -22,6 +22,7 @@ import path from 'node:path'
 import { config } from './config.mjs'
 import { DEFAULT_LIMITS, freeLimits } from './limits.mjs'
 import { biliState } from './state-paths.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 
 const HOME = process.env.USERPROFILE || process.env.HOME || '.'
 // 尊重 DSH_HOME（测试/多实例）；避免把临时账本写到真实 ~/.dsh。
@@ -32,8 +33,12 @@ const FILE = biliState('quota.json')
 export const FREE_LIMITS = DEFAULT_LIMITS
 
 
-const dayOf = (at) => new Date(at).toLocaleDateString('sv-SE')
-const today = () => new Date().toLocaleDateString('sv-SE')
+// 北京时间日期键（与 scheduler / quota 共用 dayKey）；坏时间戳返回 ''。
+const dayOf = (at) => {
+  const d = new Date(at)
+  return Number.isFinite(d.getTime()) ? dayKey(d) : ''
+}
+const today = () => dayKey()
 
 function loadLog() {
   try { return JSON.parse(fs.readFileSync(FILE, 'utf8')).log ?? [] } catch { return [] }
@@ -161,7 +166,7 @@ export function usageToday() {
 export async function upOf(bvid) {
   if (!bvid) return ''
   try {
-    const r = await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid, {
+    const r = await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid, { signal: AbortSignal.timeout(60000),
       headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.bilibili.com/' },
     })
     const j = await r.json()

@@ -24,6 +24,7 @@ import { resolvePersonaFile } from './persona.js';
 import { memoryCardPromptBlock } from './memory-card.js';
 import { activeMemoryPaths, readCurrentCharacter, readPersonaLayerText } from '../../src/character-persona.js';
 import { notePersonaActivity, personaPromptBlock } from '../../src/persona-state.js';
+import { beijingClockText } from '../../src/day-key.mjs';
 import { learningPromptBlock } from '../../src/learning-profile.js';
 import { buildPersonaIdentity, personaNameFromCard } from '../../src/persona-identity.js';
 import { prepareReply } from '../../src/outbound-reply.mjs';
@@ -639,13 +640,19 @@ export function createPetChatService({ ctx, stateDir, pluginLog = () => {}, toke
     if (event.text) out.text = event.text;
     if (event.modality) out.modality = event.modality;
     if (event.audioKey) {
-      const file = path.join(voiceDir, `${event.audioKey}.wav`);
+      // 和 publicMessage 同一口径：豆包网页 / 豆包 / 千问等音源可能落成 .mp3。
+      // 以前事件只找 .wav，主动语音气泡永远拿不到 audio → 不播放。
+      let file = path.join(voiceDir, `${event.audioKey}.wav`);
+      if (!fs.existsSync(file)) {
+        const mp3 = path.join(voiceDir, `${event.audioKey}.mp3`);
+        if (fs.existsSync(mp3)) file = mp3;
+      }
       try {
         if (fs.existsSync(file)) {
           out.audio = {
             key: event.audioKey,
             url: audioUrl(event.audioKey),
-            durationMs: wavDurationMs(fs.readFileSync(file)),
+            durationMs: /\.wav$/i.test(file) ? wavDurationMs(fs.readFileSync(file)) : 0,
           };
         }
       } catch {}
@@ -872,6 +879,8 @@ export function createPetChatService({ ctx, stateDir, pluginLog = () => {}, toke
     const lines = [];
     lines.push(`你是「${role.name}」，此刻待在${owner}自己的电脑桌面上——一只透明的桌宠，不是 QQ 群里的群友，也不是 B站 的账号。`);
     lines.push(`${owner}会通过桌面上的小气泡和对话窗跟你说话。你现在就用平时聊天的口吻回他。`);
+    // 没有当前时间时，模型只能拿历史里的旧时间猜，容易把昨天的事当刚发生。
+    lines.push(`【当前时间】${beijingClockText()}（北京时间；上面的记忆和历史里都是旧时间，不要当现在）`);
     lines.push('');
     if (role.persona) {
       lines.push('【人格卡（你就是这个人）】');

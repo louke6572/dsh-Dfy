@@ -57,4 +57,14 @@ test('带前缀的缓存 key：/tts 返回的音频地址可以直接取到文�
   await api.handle({ method: 'GET', headers: { host: HOST } }, audioRes, audioUrl);
   assert.equal(audioRes.out.status, 200);
   assert.equal(audioRes.out.headers['Content-Type'], 'audio/mpeg');
+
+  // pet-chat 的对话历史/事件里用的是 ?token=<常驻令牌>；必须同样能取到，
+  // 否则桌宠对话语音全是 401，只能退回系统朗读。
+  const legacyRes = makeRes();
+  await api.handle(
+    { method: 'GET', headers: { host: HOST } },
+    legacyRes,
+    new URL(`http://${HOST}/dsh-surfcore/pet-api/audio/${KEY}.wav?token=${TOKEN}`),
+  );
+  assert.equal(legacyRes.out.status, 200, '?token= 的旧音频地址不能 401');
 });

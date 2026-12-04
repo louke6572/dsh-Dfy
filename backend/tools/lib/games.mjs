@@ -4,7 +4,7 @@
 //   顺序：原神 → 鸣潮 → 绝区零 → 崩坏星穹铁道 → 终末地 → 异环 → 回到原神
 //
 // 轮换指针只在**发成功之后**才前进（写盘在 daily.mjs 里），失败不算 ✓
-import { accountBili, biliState, biliStateDir } from './state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from './state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -38,9 +38,6 @@ export function advanceRotation(game) {
   const r = loadRotation()
   const i = (GAMES.indexOf(game) + 1 + GAMES.length) % GAMES.length
   const next = { i, lastGame: game, lastAt: new Date().toISOString() }
-  try {
-    fs.mkdirSync(path.dirname(ROTATION), { recursive: true })
-    fs.writeFileSync(ROTATION, JSON.stringify(next, null, 2) + '\n')
-  } catch {}
+  try { writeStateJson(ROTATION, next) } catch {}
   return next
 }

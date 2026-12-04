@@ -6,26 +6,25 @@
 // 取法：`x/polymer/web-dynamic/v1/feed/space?host_mid=<自己的 mid>` 里每条的
 //   `basic.comment_id_str` —— 一次请求就能拿到全部（含旧动态 ✓）。
 //   缓存 10 分钟，别每条回复都打一次接口。
-import { accountBili, biliState, biliStateDir } from './state-paths.mjs'
+import { accountBili, biliState, biliStateDir, BILI_CONFIG, writeStateJson } from './state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const HOME = process.env.USERPROFILE || process.env.HOME || '.'
 const CACHE = biliState('my-dynamics.json')
 const TTL_MS = 10 * 60 * 1000
 
 const loadCache = () => { try { return JSON.parse(fs.readFileSync(CACHE, 'utf8')) } catch { return null } }
-const saveCache = (o) => { try { fs.mkdirSync(path.dirname(CACHE), { recursive: true }); fs.writeFileSync(CACHE, JSON.stringify(o, null, 2) + '\n') } catch {} }
+const saveCache = (o) => { try { writeStateJson(CACHE, o) } catch {} }
 
 /** 自己的 mid：优先配置里的 self.mid，其次 nav */
 async function selfMid(cred) {
   try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(HOME, '.dsh', 'surfcore', 'bili.config.json'), 'utf8'))
+    const cfg = JSON.parse(fs.readFileSync(BILI_CONFIG, 'utf8'))
     const m = String(cfg?.self?.mid ?? '').trim()
     if (m) return m
   } catch {}
   try {
-    const j = await (await fetch('https://api.bilibili.com/x/web-interface/nav', {
+    const j = await (await fetch('https://api.bilibili.com/x/web-interface/nav', { signal: AbortSignal.timeout(60000),
       headers: { 'user-agent': 'Mozilla/5.0', referer: 'https://www.bilibili.com/', cookie: `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3}` },
     })).json()
     return String(j?.data?.mid ?? '')
@@ -45,7 +44,7 @@ export async function myDynamicCommentIds(cred, force = false) {
   try {
     const mid = await selfMid(cred)
     if (!mid) return { ids: new Set(), ok: false, why: '拿不到自己的 mid' }
-    const r = await fetch(`https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${mid}`, {
+    const r = await fetch(`https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${mid}`, { signal: AbortSignal.timeout(60000),
       headers: {
         'user-agent': 'Mozilla/5.0',
         referer: `https://space.bilibili.com/${mid}/dynamic`,
@@ -68,14 +67,14 @@ export async function myDynamicCommentIds(cred, force = false) {
 //   回评时靠它决定记「动态回复」还是「二创动态回复」那本账。
 const KINDS = biliState('dyn-kinds.json')
 const loadKinds = () => { try { return JSON.parse(fs.readFileSync(KINDS, 'utf8')) } catch { return {} } }
-const saveKinds = (o) => { try { fs.mkdirSync(path.dirname(KINDS), { recursive: true }); fs.writeFileSync(KINDS, JSON.stringify(o, null, 2) + '\n') } catch {} }
+const saveKinds = (o) => { try { writeStateJson(KINDS, o) } catch {} }
 
 /** 发完动态后调：查最新的空间动态，把 dynId 对应的 comment_id_str 记成 kind ✓ */
 export async function rememberKind(cred, dynId, kind) {
   try {
     const mid = await selfMid(cred)
     if (!mid) return { ok: false, why: '拿不到 mid' }
-    const r = await fetch(`https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${mid}`, {
+    const r = await fetch(`https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space?host_mid=${mid}`, { signal: AbortSignal.timeout(60000),
       headers: {
         'user-agent': 'Mozilla/5.0',
         referer: `https://space.bilibili.com/${mid}/dynamic`,

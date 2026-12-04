@@ -7,7 +7,7 @@
 //
 // 它只做**召回 + 粗排**（近 N 天、主题词命中、播放/收藏），**不拍板** ——
 //   质量要她自己 debrief 看，daily 那边还有一道硬闸（播放/赞播比/天数）✓
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from '../lib/state-paths.mjs'
 import { readWatchHistory } from '../lib/watch-history.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -57,7 +57,7 @@ const HOME = process.env.USERPROFILE || process.env.HOME || '.'
 const cred = JSON.parse(fs.readFileSync(accountBili('credentials.json'), 'utf8'))
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const H = { 'user-agent': UA, referer: 'https://search.bilibili.com/', cookie: `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3}` }
-const jget = async (u) => (await fetch(u, { headers: H })).json()
+const jget = async (u) => (await fetch(u, { signal: AbortSignal.timeout(60000), headers: H })).json()
 
 const MIXIN_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52]
 const keyOf = (u) => u.slice(u.lastIndexOf('/') + 1, u.lastIndexOf('.'))
@@ -176,8 +176,7 @@ if (opt['no-remember'] !== true) {
     }
     const nowIso = new Date().toISOString()
     for (const c of cands.slice(0, N)) next[c.bv] = nowIso
-    fs.mkdirSync(path.dirname(picksFile), { recursive: true })
-    fs.writeFileSync(picksFile, `${JSON.stringify({ version: 1, updatedAt: nowIso, picks: next }, null, 2)}\n`)
+    writeStateJson(picksFile, { version: 1, updatedAt: nowIso, picks: next })
   } catch { /* 备忘写不进去不影响候选输出 */ }
 }
 console.log(`\n先 debrief 看 2~3 条（别只看播放）→ 挑一条真的做得好 → 再发：`)

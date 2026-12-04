@@ -151,7 +151,9 @@ ${body}`;
       }
       if (!target) { json(res, 400, { ok: false, code: 'PERSONA_LAYER_UNAVAILABLE', error: '这个层在当前角色里没有路径（可能未启用角色系统）', hint: '先创建/加载角色' }); return; }
       backupFile(target, label);
-      fs.copyFileSync(source, target);
+      // 先完整读出来再原子替换：copyFileSync 中途崩溃会留下半截人格卡，
+      // 下一次注入可能直接读坏文件。
+      writeTextAtomic(target, fs.readFileSync(source, 'utf8'));
       const cur = readCurrentCharacter();
       if (cur) touchCharacter(cur.id);
       syncPersonaSystemPreset({ log: pluginLog });

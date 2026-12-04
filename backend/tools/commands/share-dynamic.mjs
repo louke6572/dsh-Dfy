@@ -15,7 +15,8 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { config } from '../lib/config.mjs'
-import { biliState } from '../lib/state-paths.mjs'
+import { biliState, writeStateJson } from '../lib/state-paths.mjs'
+import { dayKey } from '../../../src/day-key.mjs'
 import { dynamicsGapMin } from '../lib/kinds.mjs'
 import { gate, record as recordQuota } from '../lib/quota-gate.mjs'
 import { assertOutboundIdentitySafe } from '../lib/outbound-guard.mjs'
@@ -167,11 +168,10 @@ const at = new Date().toISOString()
 const atText = new Date().toLocaleTimeString('zh-CN', { hour12: false })
 try {
   const st = mergeShareRecord(readShareState(stateFile), {
-    date: new Date().toLocaleDateString('sv-SE'),
+    date: dayKey(),
     at, atText, bvid, dynId, card: Boolean(avDyn), chars: finalText.length,
   })
-  fs.mkdirSync(path.dirname(stateFile), { recursive: true })
-  fs.writeFileSync(stateFile, JSON.stringify(st, null, 2) + '\n')
+  writeStateJson(stateFile, st)
 } catch (e) {
   console.log(`  ⚠️ 写 daily-dynamic.json 失败（间隔可能不准）：${String(e?.message ?? e).slice(0, 80)}`)
 }

@@ -9,7 +9,7 @@
 // 共同规则：公开发给所有人（正文不许 @ 人）· 配图自动挑。
 //
 //   node bili.mjs daily --text "…" [--kind best|game|anime|gaming] [--bvid BV] [--image 路径] --dry|--go
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, BILI_CONFIG, DSH_HOME } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -22,12 +22,12 @@ import { config } from '../lib/config.mjs'
 import { hasKindSignal } from '../lib/kind-signals.mjs'
 import { ownerOf, findVideoDynamic, createForward, verifyForward } from '../lib/forward.mjs'
 import { pinOf, clearPin } from '../lib/pins.mjs'
+import { dayKey, beijingHourMin } from '../../../src/day-key.mjs'
 
 // ── 自举：换用 DSH 自带的 node 24.21（PATH 的 24.19 有 libuv 崩溃）──
 {
-  const home = process.env.USERPROFILE || process.env.HOME || '.'
   const rt = process.env.DSH_NODE
-    || path.join(home, '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe')
+    || path.join(DSH_HOME, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe')
   const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
   if (!process.env.DAILY_BOOTSTRAPPED && fs.existsSync(rt) && !same(process.execPath, rt)) {
     const r = spawnSync(rt, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
@@ -72,12 +72,11 @@ if (K.enabled === false) {
 /** 任意两条动态之间的最小间隔（分钟）—— 默认 30，设置页可改 */
 const GAP_MIN = dynamicsGapMin(CFG)
 
-const HOME = process.env.USERPROFILE || process.env.HOME || '.'
 const STATE = biliState('daily-dynamic.json')
 const MEMES = accountBili('memes')
 const TMP = accountBili('tmp')
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const today = () => new Date().toLocaleDateString('sv-SE')
+const today = () => dayKey()
 const UA = { 'user-agent': 'Mozilla/5.0', referer: 'https://www.bilibili.com/' }
 
 const RAW = String(opt.text ?? '').trim()
@@ -89,7 +88,11 @@ const PINNED = pinOf(KIND)
 // ── 状态（先读，补发要用）──────────────────────────────────────
 function loadState() {
   let j = {}
-  try { j = JSON.parse(fs.readFileSync(STATE, 'utf8')) } catch {}
+  try { j = JSON.parse(fs.readFileSync(STATE, 'utf8')) } catch {
+    // 坏状态 = 不知道今天发没发过。先备份坏文件；随后按"今天还没发"处理是安全的，
+    // 因为每类动态还有时段/间隔闸，不会一次性补四条。
+    try { if (fs.existsSync(STATE)) fs.renameSync(STATE, `${STATE}.corrupt-${Date.now()}`) } catch {}
+  }
   if (j && j.date && !j.best && !j.game && !j.anime && !j.gaming) return { best: j }
   return j ?? {}
 }
@@ -125,7 +128,8 @@ if (CATCHUP) {
     process.exit(3)
   }
   const now = new Date()
-  const h = now.getHours() + now.getMinutes() / 60
+  const bj = beijingHourMin(now)
+  const h = bj.hour + bj.minute / 60
   if (h < K.slot) {
     console.error(`✗ 「${K.label}」还没到点（${String(K.slot).padStart(2, '0')}:00 起）—— 现在 ${now.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })}，不能提前补 ✗`)
     process.exit(3)
@@ -157,7 +161,7 @@ const LIMITS = {
 
 async function viewOf(bvid) {
   try {
-    const j = await (await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid, { headers: UA })).json()
+    const j = await (await fetch('https://api.bilibili.com/x/web-interface/view?bvid=' + bvid, { signal: AbortSignal.timeout(60000), headers: UA })).json()
     const d = j?.data
     if (!d) return null
     return {
@@ -238,7 +242,7 @@ if (n < K.minLen || n > K.maxLen) {
   let ownerName = ''
   let ownerTitle = ''
   try {
-    const cfg = JSON.parse(fs.readFileSync(path.join(HOME, '.dsh', 'surfcore', 'bili.config.json'), 'utf8'))
+    const cfg = JSON.parse(fs.readFileSync(BILI_CONFIG, 'utf8'))
     ownerName = String(cfg?.owner?.name ?? '').trim()
     ownerTitle = String(cfg?.persona?.ownerTitle ?? '').trim()
   } catch {}
@@ -277,7 +281,7 @@ async function fetchCover(bvid) {
     let pic = v?.pic ?? ''
     if (!pic) return ''
     if (pic.startsWith('//')) pic = 'https:' + pic
-    const r = await fetch(pic, { headers: UA })
+    const r = await fetch(pic, { signal: AbortSignal.timeout(60000), headers: UA })
     if (!r.ok) return ''
     const ext = /\.png/i.test(pic) ? '.png' : '.jpg'
     const out = path.join(TMP, `cover-${bvid}${ext}`)
@@ -304,7 +308,7 @@ console.log(`  配图：${image ? imageSrc + ' · ' + path.basename(image) : '�
 function nodeExe() {
   const cands = [
     process.env.DSH_NODE,
-    path.join(HOME, '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe'),
+    path.join(DSH_HOME, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node.exe'),
     process.execPath,
   ]
   for (const c of cands) { try { if (c && fs.existsSync(c)) return c } catch {} }
@@ -368,7 +372,12 @@ st[KIND] = {
   image: image ? path.basename(image) : null, dynId,
 }
 fs.mkdirSync(path.dirname(STATE), { recursive: true })
-fs.writeFileSync(STATE, JSON.stringify(st, null, 2) + '\n')
+{
+  const tmp = `${STATE}.${process.pid}.tmp`
+  fs.mkdirSync(path.dirname(STATE), { recursive: true })
+  fs.writeFileSync(tmp, JSON.stringify(st, null, 2) + '\n')
+  fs.renameSync(tmp, STATE)
+}
 try { clearPin(KIND) } catch {}
 
 if (KIND === 'game') advanceRotation(meta.game)

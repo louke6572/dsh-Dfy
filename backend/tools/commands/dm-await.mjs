@@ -6,7 +6,7 @@
 //   用法:
 //     node dm-await.mjs --baseline [--any]        把当前状态记为"已读"，从现在起只认新消息
 //     node dm-await.mjs --once [--json] [--any]   轮询一次（命中打印 DM_HIT / JSON）
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, writeStateJson } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { config } from '../lib/config.mjs'
@@ -40,7 +40,7 @@ const H = {
   cookie: `SESSDATA=${c.sessdata}; bili_jct=${c.bili_jct}; buvid3=${c.buvid3}`,
 }
 const loadState = () => { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')) } catch { return {} } }
-const saveState = (o) => { fs.mkdirSync(path.dirname(STATE), { recursive: true }); fs.writeFileSync(STATE, JSON.stringify(o, null, 2) + '\n') }
+const saveState = (o) => writeStateJson(STATE, o)
 const parsed = (content) => {
   // 私信内容可能是 {"content":"…"} 或纯文本
   try { const j = JSON.parse(String(content)); return String(j.content ?? j.text ?? content) } catch { return String(content ?? '') }
@@ -48,7 +48,7 @@ const parsed = (content) => {
 
 async function fetchSessions() {
   const u = 'https://api.vc.bilibili.com/session_svr/v1/session_svr/get_sessions?session_type=1&group_id=0&count=50&mobi_app=web'
-  const r = await fetch(u, { headers: H })
+  const r = await fetch(u, { signal: AbortSignal.timeout(60000), headers: H })
   const j = await r.json().catch(() => ({}))
   if (j.code !== 0) return { ok: false, why: `get_sessions code=${j.code} ${j.message ?? ''}` }
   return { ok: true, list: j.data?.session_list ?? [] }

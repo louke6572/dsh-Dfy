@@ -26,6 +26,43 @@ export function dayKey(now = Date.now()) {
   return `${y}-${m}-${d}`;
 }
 
+/**
+ * 北京时间「YYYY-MM-DD HH:MM（周X）」。
+ * 提示词里的「当前时间」统一用它：不依赖本机时区，也不用 Intl（老 Node/精简 ICU 可能缺 zh-CN）。
+ */
+export function beijingClockText(now = Date.now()) {
+  const date = now instanceof Date ? now : new Date(Number(now));
+  const ms = Number.isFinite(date.getTime()) ? date.getTime() : Date.now();
+  const shifted = new Date(ms + BEIJING_OFFSET_MS);
+  const pad = (n) => String(n).padStart(2, '0');
+  const week = ['日', '一', '二', '三', '四', '五', '六'][shifted.getUTCDay()];
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} `
+    + `${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}（周${week}）`;
+}
+
+/** 北京时间的 0~23 小时（用于「每天几点执行」的判断，不依赖本机时区）。 */
+export function beijingHour(now = Date.now()) {
+  const date = now instanceof Date ? now : new Date(Number(now));
+  const ms = Number.isFinite(date.getTime()) ? date.getTime() : Date.now();
+  return new Date(ms + BEIJING_OFFSET_MS).getUTCHours();
+}
+
+/** 北京时间的时/分（用于时段窗口判断，不依赖本机时区）。 */
+export function beijingHourMin(now = Date.now()) {
+  const date = now instanceof Date ? now : new Date(Number(now));
+  const ms = Number.isFinite(date.getTime()) ? date.getTime() : Date.now();
+  const shifted = new Date(ms + BEIJING_OFFSET_MS);
+  return { hour: shifted.getUTCHours(), minute: shifted.getUTCMinutes() };
+}
+
+/** now 所在北京日的 hh:mm 对应的时间戳（不依赖本机时区）。 */
+export function beijingTimeOnDay(now, hh, mm) {
+  const date = now instanceof Date ? now : new Date(Number(now));
+  const ms = Number.isFinite(date.getTime()) ? date.getTime() : Date.now();
+  const shifted = new Date(ms + BEIJING_OFFSET_MS);
+  return Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate(), hh, mm, 0, 0) - BEIJING_OFFSET_MS;
+}
+
 /** 北京时间当天 00:00 的时间戳（毫秒）。 */
 export function dayStartMs(now = Date.now()) {
   const date = now instanceof Date ? now : new Date(Number(now));

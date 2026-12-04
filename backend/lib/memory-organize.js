@@ -17,7 +17,7 @@ import {
   applyMemoryCardAction, memoryCardConfig, memoryCardSnapshot,
 } from './memory-card.js';
 import { readUnified } from './store.js';
-import { dayKey } from '../../src/day-key.mjs';
+import { beijingHour, dayKey } from '../../src/day-key.mjs';
 
 const MAX_INPUT = 400;
 const CHUNK_SIZE = 50; // 每次模型调用最多整理 50 条，选多了自动分批
@@ -534,7 +534,8 @@ export function createMemoryOrganizer({ ctx, log = () => {}, tokenBudget = null 
     const lastAt = Number(auto.lastRunAt) || 0;
     const dueHours = Math.max(6, Math.min(168, Number(auto.intervalHours) || 20));
     const preferHour = Number.isFinite(Number(auto.hour)) ? Number(auto.hour) : -1;
-    const hourMatches = preferHour < 0 || preferHour > 23 || new Date(now).getHours() === preferHour;
+    // 「每天几点整理」按北京时间；本机时区不同会让自动整理在错误时段跑（甚至永远不跑）。
+    const hourMatches = preferHour < 0 || preferHour > 23 || beijingHour(now) === preferHour;
     if (wantOrganize && hourMatches && now - lastAt >= dueHours * 3600_000) {
       const minRecords = Math.max(10, Math.min(300, Number(auto.minRecords) || 40));
       const snapshot = memoryCardSnapshot(config, { recordLimit: 500 });

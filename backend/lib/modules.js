@@ -41,6 +41,9 @@ const ROUTE_RULES = [
   ['/voice', 'voice'],
   ['/characters', 'characters'],
   ['/persona', 'characters'],
+  // 记忆卡属于「角色与记忆卡」，不是 QQ⇄B站 的「记忆同步」。
+  // 必须先于 /memory 匹配，否则停用记忆同步会顺带把记忆卡接口 410 掉。
+  ['/memory-card', 'characters'],
   ['/memory', 'memory'],
   ['/align', 'memory'],
   ['/fish-guard/qq', 'qq'],

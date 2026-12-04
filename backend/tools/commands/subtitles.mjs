@@ -9,7 +9,7 @@
 //   2. subtitle_url 里的 auth_key 是**分钟级有效** → 拿到就得马上下载，且 **URL 不能截断**
 //      （尾部还有 `-0-<32位hex>`，截了同样 403）。
 //   3. 匿名拿不到 AI 字幕（返回 0 条）→ 必须带登录 cookie。
-import { accountBili, biliState, biliStateDir } from '../lib/state-paths.mjs'
+import { accountBili, biliState, biliStateDir, DSH_HOME } from '../lib/state-paths.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -27,7 +27,7 @@ const cred = JSON.parse(fs.readFileSync(accountBili('credentials.json'), 'utf8')
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const cookie = `SESSDATA=${cred.sessdata}; bili_jct=${cred.bili_jct}; buvid3=${cred.buvid3}`
 const H = { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/`, cookie }
-const jget = async (u) => (await fetch(u, { headers: H })).json()
+const jget = async (u) => (await fetch(u, { signal: AbortSignal.timeout(60000), headers: H })).json()
 
 // WBI 签名（各脚本里重复了一份，保持一致；要改就一起改）
 const MIXIN_TAB = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52]
@@ -77,7 +77,7 @@ if (!pick) { console.log('\n没有可用字幕轨道——这视频大概率只�
 console.log(`选定: ${pick.lan} (${pick.lan_doc ?? ''})`)
 
 const url = String(pick.subtitle_url).startsWith('http') ? pick.subtitle_url : 'https:' + pick.subtitle_url
-const r = await fetch(url, { headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
+const r = await fetch(url, { signal: AbortSignal.timeout(60000), headers: { 'user-agent': UA, referer: `https://www.bilibili.com/video/${bvid}/` } })
 if (!r.ok) { console.error(`下载字幕失败 HTTP ${r.status}——auth_key 分钟级过期，重跑一次即可`); process.exit(4) }
 const rawText = await r.text()
 let body = []
@@ -85,7 +85,7 @@ try { body = JSON.parse(rawText).body ?? [] } catch { console.error('字幕不�
 if (!body.length) { console.error('字幕 JSON 里 body 是空的'); process.exit(5) }
 console.log(`字幕行数: ${body.length}   覆盖 ${fmt(body[0].from)} → ${fmt(body.at(-1).to ?? body.at(-1).from)}`)
 
-const outDir = typeof opt.out === 'string' ? opt.out : path.join((process.env.USERPROFILE || process.env.HOME || '/'), '.dsh', 'shots', 'subs')
+const outDir = typeof opt.out === 'string' ? opt.out : path.join(DSH_HOME, 'shots', 'subs')
 fs.mkdirSync(outDir, { recursive: true })
 const base = path.join(outDir, `${bvid}-${pick.lan}`)
 fs.writeFileSync(base + '.json', rawText)

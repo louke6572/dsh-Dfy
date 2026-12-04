@@ -15,7 +15,7 @@ import { usageToday } from '../tools/lib/free-gate.mjs'
 import { DEFAULT_LIMITS, freeLimits } from '../tools/lib/limits.mjs'
 import { kindsNow, dynamicsEnabled, dynamicsGapMin, CATCHUP_DAY } from '../tools/lib/kinds.mjs'
 import { normalizeCardMode } from '../../src/share-mode.js'
-import { dayKey } from '../../src/day-key.mjs'
+import { beijingTimeOnDay, dayKey } from '../../src/day-key.mjs'
 
 const today = () => dayKey()
 
@@ -35,16 +35,13 @@ function nextClock(times, now = new Date()) {
     .filter((item) => item.clock)
     .sort((a, b) => (a.clock.hour * 60 + a.clock.minute) - (b.clock.hour * 60 + b.clock.minute))
   if (!list.length) return null
+  // 设置页里的时段是北京时间；用本机时区算「下一班」会在非 UTC+8 机器上显示错。
   for (const item of list) {
-    const d = new Date(now)
-    d.setHours(item.clock.hour, item.clock.minute, 0, 0)
-    if (d.getTime() > now.getTime()) return d
+    const at = beijingTimeOnDay(now.getTime(), item.clock.hour, item.clock.minute)
+    if (at > now.getTime()) return new Date(at)
   }
   const first = list[0]
-  const d = new Date(now)
-  d.setDate(d.getDate() + 1)
-  d.setHours(first.clock.hour, first.clock.minute, 0, 0)
-  return d
+  return new Date(beijingTimeOnDay(now.getTime() + 86_400_000, first.clock.hour, first.clock.minute))
 }
 
 function isoOrNull(value) {

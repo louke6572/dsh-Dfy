@@ -426,6 +426,12 @@ export class NodeApiClient extends ApiClientBase {
     // 期望 follow 的会话集合：**跨重连保留**。DSH 重启或 WS 中断后必须重放，
     // 否则已有会话再也收不到 session 事件（turn/end 丢失 → QQ 上永远没有回复，且无报错）。
     this._desiredFollows = new Set();
+    // 进程内通道（内嵌模式专用，见 backend/lib/host-dsh-transport.js）。
+    // 桌面版 DSH 0.3.0-rc.1 起，插件进程拿不到任何可用的 HTTP 凭据：
+    //   · 普通浏览器访问被 Electron 的 x-dsh-desktop-renderer 策略挡在 403；
+    //   · /api/remote.mux 只认 /connect 换出的 v2 API Cookie（launch token 只在宿主内存里）。
+    // 内嵌桥接与宿主同进程，直接走宿主服务即可，完全不经过 HTTP。
+    this.transport = this.auth.transport ?? null;
   }
 
   /** Node 没有 location；把 base 固定为配置的 DSH 地址（回环地址天然通过 /api 信任栅栏）。 */
@@ -460,6 +466,7 @@ export class NodeApiClient extends ApiClientBase {
    * 两者都没有时请求按匿名发出——由服务端回 401，而不是在客户端提前抛错。
    */
   hasAuth() {
+    if (this.transport) return true;
     return Boolean(this.launchToken) || this.browserSessionSecret() !== null;
   }
 
@@ -485,6 +492,8 @@ export class NodeApiClient extends ApiClientBase {
 
   async ensureAuth(signal) {
     signal?.throwIfAborted();
+    // 进程内通道不需要 Cookie：Peer 已经由宿主签名并直接交给处理器。
+    if (this.transport) return 'in-process';
     // 铸造来的 Cookie 到期前主动重铸：铸造是纯本地 HMAC、没有网络往返，
     // 比「用到 401 再重试」便宜，也不会在重试窗口里丢掉一次 RPC。
     if (this.cookie && this._strategy !== 'minted') return this.cookie;
@@ -636,6 +645,9 @@ export class NodeApiClient extends ApiClientBase {
   /** 回退路径：全宿主 `session/control` 流的开场 baseline。 */
   async _readSessionQueueViaControl(sessionId, signal) {
     signal?.throwIfAborted();
+    // 进程内模式没有 remote.mux 的 WebSocket 可回退：session/projections 已经是同一份
+    // 权威数据，拿不到就按「没有待处理项」处理，绝不在这里再走一次 HTTP 鉴权。
+    if (this.transport) return [];
     const url = new URL('/api/remote.mux', this.baseUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(url, { headers: { cookie: this.cookie } });
@@ -722,6 +734,21 @@ export class NodeApiClient extends ApiClientBase {
    */
   async callUnary(method, payload, signal, timeoutPolicy = 'default') {
     const endpoint = endpointOf(method);
+    // 进程内模式：宿主处理器自己生成 rpcId 并原样回显，这里只校验信封形状。
+    if (this.transport) {
+      try {
+        const full = await this.transport.call(endpoint, wrapArgs(method, payload), signal);
+        if (!full || full.type !== 'server-response' || !full.result) {
+          throw new Error(`invalid server-response for ${endpoint}`);
+        }
+        this.onEnvelope(full);
+        return { rpcId: full.rpcId, result: full.result };
+      } catch (error) {
+        // 带上 httpStatus：进程内通道的 404/405 与 HTTP 路径同义（端点不存在），
+        // annotateDshError 据此写入 dshStatus，协议不兼容检测（含严格模式）才能认出来。
+        throw annotateDshError(error, { method: endpoint, httpStatus: error?.httpStatus });
+      }
+    }
     const message = {
       type: 'client-request',
       rpcId: this.mintRpcId(),
@@ -814,11 +841,23 @@ export class NodeApiClient extends ApiClientBase {
     const own = signal === undefined ? new AbortController() : undefined;
     const sig = signal ?? own.signal;
     sig.throwIfAborted();
-    await this.ensureAuth(sig);
-    sig.throwIfAborted();
+    // 进程内通道：流由宿主服务直接打开，帧形状与 WebSocket mux 完全一致
+    // （见 backend/lib/host-dsh-transport.js 的 openStream）。
+    const transportMux = this.transport && typeof this.transport.openStream === 'function'
+      ? this.transport
+      : null;
+    // 每条 mux「连接」一条独立的取消通道：WebSocket 模式下重连会关掉整条 socket，
+    // 进程内模式没有 socket，必须显式取消上一条连接打开的流，否则重连会叠加出
+    // 多份 $events / session/follow（同一条消息被处理多次）。
+    const connectionAbort = new AbortController();
+    const streamSignal = transportMux ? AbortSignal.any([sig, connectionAbort.signal]) : sig;
+    if (!transportMux) {
+      await this.ensureAuth(sig);
+      sig.throwIfAborted();
+    }
     const url = new URL('/api/remote.mux', this.baseUrl);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(url, { headers: { cookie: this.cookie } });
+    const socket = transportMux ? null : new WebSocket(url, { headers: { cookie: this.cookie } });
     const inbox = [];
     let wake;
     let socketOpen = false;
@@ -841,6 +880,18 @@ export class NodeApiClient extends ApiClientBase {
       if (!sig.aborted) this.invalidateAuth();
       enqueue({ kind: 'end' });
     };
+    /** 打开一条流：进程内直接开，HTTP 模式发 mux 的 open 帧。 */
+    const openStream = (streamId, endpoint, payload) => {
+      if (transportMux) {
+        // 用本条连接的取消信号：mux 结束（重连/停机）时连同所有流一起取消。
+        // 已结束后到达的帧直接丢弃，避免往无人消费的队列里堆。
+        transportMux.openStream(streamId, endpoint, payload, streamSignal, (frame) => {
+          if (!ended) handleFrame(frame);
+        });
+        return;
+      }
+      socket.send(JSON.stringify({ type: 'open', streamId, endpoint, payload }));
+    };
     const sendOpen = (sessionId) => {
       if (ended || !socketOpen || sessionToStream.has(sessionId) || followed.has(sessionId)) return;
       const streamId = randomUUID();
@@ -848,21 +899,16 @@ export class NodeApiClient extends ApiClientBase {
       sessionToStream.set(sessionId, streamId);
       followed.add(sessionId);
       try {
-        socket.send(JSON.stringify({
-          type: 'open',
-          streamId,
-          endpoint: 'session/follow',
-          payload: {
-            args: {
-              request: {
-                address: { kind: 'session', sessionId },
-                // 开场快照的历史深度。默认只有 50 条，不足以回填逐轮花费；
-                // 调大只影响首帧体积（每个已 follow 的会话一帧），不改变事件通道语义。
-                maxMessages: FOLLOW_SNAPSHOT_MESSAGES
-              }
+        openStream(streamId, 'session/follow', {
+          args: {
+            request: {
+              address: { kind: 'session', sessionId },
+              // 开场快照的历史深度。默认只有 50 条，不足以回填逐轮花费；
+              // 调大只影响首帧体积（每个已 follow 的会话一帧），不改变事件通道语义。
+              maxMessages: FOLLOW_SNAPSHOT_MESSAGES
             }
           }
-        }));
+        });
       } catch (error) {
         console.error('[dsh-client] failed to open session/follow:', error?.message ?? error);
         // 发送失败时不能把该会话永久记为已订阅；结束传输，让上层重连并重放。
@@ -877,12 +923,7 @@ export class NodeApiClient extends ApiClientBase {
       const streamId = randomUUID();
       eventStreamId = streamId;
       try {
-        socket.send(JSON.stringify({
-          type: 'open',
-          streamId,
-          endpoint: '$events',
-          payload: { args: {} }
-        }));
+        openStream(streamId, '$events', { args: {} });
       } catch (error) {
         console.error('[dsh-client] failed to open $events stream:', error?.message ?? error);
         eventStreamId = null;
@@ -899,14 +940,10 @@ export class NodeApiClient extends ApiClientBase {
       sendOpenEvents();
       if (!ended) onOpen?.();
     };
-    const handleMessage = (event) => {
-      let msg;
-      try {
-        if (typeof event.data !== 'string') throw new Error('binary frame');
-        msg = JSON.parse(event.data);
-        if (!msg || typeof msg.type !== 'string' || typeof msg.streamId !== 'string') throw new Error('unexpected remote stream frame');
-      } catch (error) {
-        console.error('[dsh-client] dropping malformed remote.mux frame:', error?.message ?? error);
+    /** mux 帧分发：HTTP 模式从 socket 解析，进程内模式由 transport 直接回调。 */
+    const handleFrame = (msg) => {
+      if (!msg || typeof msg.type !== 'string' || typeof msg.streamId !== 'string') {
+        console.error('[dsh-client] dropping malformed remote.mux frame: unexpected frame');
         return;
       }
       const sessionId = streamToSession.get(msg.streamId);
@@ -1020,14 +1057,27 @@ export class NodeApiClient extends ApiClientBase {
     const handleError = () => endStream();
     const handleAbort = () => {
       endStream();
-      if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) socket.close();
+      if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) socket.close();
     };
-    socket.addEventListener('open', handleOpen);
-    socket.addEventListener('message', handleMessage);
-    socket.addEventListener('close', handleClose, { once: true });
-    socket.addEventListener('error', handleError, { once: true });
+    const handleMessage = (event) => {
+      let msg;
+      try {
+        if (typeof event.data !== 'string') throw new Error('binary frame');
+        msg = JSON.parse(event.data);
+      } catch (error) {
+        console.error('[dsh-client] dropping malformed remote.mux frame:', error?.message ?? error);
+        return;
+      }
+      handleFrame(msg);
+    };
+    if (socket) socket.addEventListener('open', handleOpen);
+    if (socket) socket.addEventListener('message', handleMessage);
+    if (socket) socket.addEventListener('close', handleClose, { once: true });
+    if (socket) socket.addEventListener('error', handleError, { once: true });
     sig.addEventListener('abort', handleAbort, { once: true });
     if (sig.aborted) handleAbort();
+    // 进程内通道没有握手事件：Peer 与处理器已经就绪，直接进入「已连接」状态。
+    if (transportMux && !ended) handleOpen();
     try {
       // loop-allow: mux 消费队列；end 帧 / abort 时 return，空队列时等待 wake（不忙等）
       while (true) {
@@ -1041,10 +1091,14 @@ export class NodeApiClient extends ApiClientBase {
     } finally {
       if (this._muxSendOpen === sendOpen) this._muxSendOpen = null;
       sig.removeEventListener('abort', handleAbort);
-      socket.removeEventListener('open', handleOpen);
-      socket.removeEventListener('message', handleMessage);
-      socket.removeEventListener('close', handleClose);
-      socket.removeEventListener('error', handleError);
+      // 进程内模式的「关连接」：取消本条连接打开的所有流。
+      connectionAbort.abort();
+      if (socket) {
+        socket.removeEventListener('open', handleOpen);
+        socket.removeEventListener('message', handleMessage);
+        socket.removeEventListener('close', handleClose);
+        socket.removeEventListener('error', handleError);
+      }
       own?.abort();
       handleAbort();
     }

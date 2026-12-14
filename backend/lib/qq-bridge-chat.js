@@ -17,11 +17,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { NodeApiClient, createTurnCollector, discoverDshLaunchToken } from '../../src/dsh-client.js';
 import { STATE_DIR } from './paths.js';
 import { writeFileAtomic } from './store.js';
 
 const DEFAULT_TIMEOUT_MS = 180_000;
+/** sessionController 的 Remote 方法签名是 (request, signal)：缺 signal 会 TypeError（服务方法第一行就 throwIfAborted）。 */
+const CONTROLLER_SIGNAL = new AbortController().signal;
 const PREFERRED_PRESETS = ['qq-chat', 'qq-chat-v2'];
 /** 并发上限：群里被刷屏时不要同时开一堆模型回合（安全审查 M4）。 */
 const MAX_CONCURRENT = 3;
@@ -231,7 +234,7 @@ export function createQqBridgeChat({ ctx, log = () => {}, getBaseUrl, resolveMod
     }
     let created = false;
     try {
-      await controller.state({ sessionId });
+      await controller.state({ sessionId }, CONTROLLER_SIGNAL);
     } catch {
       await createSessionWithController(controller, sessionId, cwd);
       created = true;
@@ -257,7 +260,6 @@ export function createQqBridgeChat({ ctx, log = () => {}, getBaseUrl, resolveMod
   }
 
   async function doAsk(sessionId, text, timeoutMs) {
-    const client = await api();
     const waiter = {
       sessionId,
       collector: createTurnCollector(),
@@ -280,11 +282,26 @@ export function createQqBridgeChat({ ctx, log = () => {}, getBaseUrl, resolveMod
       waiter.reject(new Error(`等回复超时（${Math.round(timeoutMs / 1000)}s）`));
     }, timeoutMs);
     try {
-      await client.sessions.prompt({
-        sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text }],
-      });
+      const controller = service('sessionController');
+      // 进程内优先：桌面版 DSH 0.3.0-rc.1 起，本机 HTTP API 对非 Electron 进程一律
+      // 401/403（浏览器访问被关掉），只有 sessionController 这条进程内路径还能用。
+      // 约束与 Remote 层一致：requestId 必填（幂等键），signal 必填（服务方法第一行就
+      // throwIfAborted，传 undefined 会直接 TypeError）。
+      if (controller && typeof controller.prompt === 'function') {
+        await controller.prompt({
+          requestId: `qq-bridge-${randomUUID()}`,
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text }],
+        }, Number.isFinite(timeoutMs) && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : CONTROLLER_SIGNAL);
+      } else {
+        const client = await api();
+        await client.sessions.prompt({
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text }],
+        });
+      }
     } catch (error) {
       if (waiter.timer) clearTimeout(waiter.timer);
       const waiters = pending.get(sessionId);

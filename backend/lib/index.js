@@ -29,6 +29,7 @@ import {
 import { resolvePersonaFile } from './persona.js';
 import { discoverSnowLumaConnection, ensureAstrbotWsClient } from '../../src/snowluma-conn.js';
 import { bearerFromHeader, bridgeTokenMatches, ensureBridgeToken, ensureRawChatToken, rawChatTokenMatches } from './raw-chat-token.js';
+import { createHostDshTransport } from './host-dsh-transport.js';
 import { normalizeSnowLumaInstall, snowLumaMissingReport } from './snowluma-install.js';
 import { buildInstallChecks, installOk, planDoctorFix } from './doctor.js';
 import {
@@ -81,11 +82,11 @@ import {
   syncQqToBili,
 } from './memory.js';
 import {
-  bridgeLogTail, callBridge, restart as restartBridge, start as startBridge,
+  bridgeLogTail, callBridge, configureHostTransport, restart as restartBridge, start as startBridge,
   status as bridgeStatus, stop as stopBridge,
   consoleBase, consoleToken } from './bridge.js';
 import { PlatformRegistry } from './platforms.js';
-import { contentTypeRejection, isLoopbackReq, json, readBody, readJsonBody, sameOrigin } from './http-guard.js';
+import { contentTypeRejection, hostAdmission, isLoopbackReq, json, readBody, readJsonBody, sameOrigin } from './http-guard.js';
 import { startScheduler } from './scheduler.js';
 import { createTokenBudgetService } from './token-budget.js';
 import { createCapabilityRegistry } from './capability-registry.js';
@@ -257,6 +258,21 @@ export const inject = ['webServer', 'connection', 'sessionController'];
 
 export function apply(ctx) {
   ensureDirs();
+
+  // ── 进程内 DSH 通道（DSH 0.3.0-rc.1 桌面版起必需）──────────────────────────
+  // 桌面版把「非 Electron 渲染进程」的 HTTP 访问全部关掉（403 Browser access is disabled），
+  // 而 /api/remote.mux 只认 /connect 换出的 v2 API Cookie（launch token 只在宿主内存里，
+  // 插件拿不到）。内嵌桥接与宿主同进程，改走宿主服务即可：一元 RPC 用
+  // connection.createSharedFetchHandler('/api')，事件流用 typertGateway.wireStream。
+  // 宿主缺这些服务（老版本）时 available()=false，桥接自动回退原来的 HTTP 路径。
+  const hostDshTransport = createHostDshTransport({ ctx, log: pluginLog });
+  configureHostTransport(hostDshTransport);
+  try {
+    ctx.effect?.(() => () => { void hostDshTransport.dispose(); }, 'surfcore: in-process DSH transport');
+  } catch (error) {
+    pluginLog('进程内 DSH 通道注册卸载钩子失败：', String(error?.message ?? error).slice(0, 160));
+  }
+  pluginLog(`[dsh] 进程内通道已登记：${hostDshTransport.available() ? '可用' : '等待宿主服务就绪（桥接启动时会再等 6 秒）'}`);
 
   /**
    * 只桌宠模式总闸（unified.petOnly）。
@@ -1090,6 +1106,9 @@ export function apply(ctx) {
     if (!runningRoot || runningRoot !== path.resolve(QQBOT_ROOT)) {
       return `桥接还在旧目录（root=${status.root ?? '未知'}）`;
     }
+    // 进程内通道不经过 HTTP：状态里的 dshBaseUrl 只是配置文件里的旧值（桌面版每次启动
+    // 都换端口），拿它比对会每 10 分钟误判一次「桥接连着旧 DSH」并重启桥接。
+    if (hostDshTransport.available()) return '';
     const expected = currentDshUrl().replace(/\/+$/, '');
     const actual = String(status.dshBaseUrl ?? '').trim().replace(/\/+$/, '');
     if (!actual) return '桥接是旧版本，无法报告 DSH 地址';
@@ -1224,6 +1243,8 @@ export function apply(ctx) {
     disposers.push(ctx.webServer.register({
       kind,
       path: pathname,
+      // DSH 新版 WebServer 默认 required；显式写出来，避免以后默认值再变。
+      auth: 'required',
       handler: async (req, res) => {
         if (!isLoopbackReq(req)) { json(res, 403, { ok: false, error: '只接受本机回环访问' }); return; }
         if (req.method !== 'GET' && !sameOrigin(req)) { json(res, 403, { ok: false, error: '跨站请求被拒绝' }); return; }
@@ -1235,20 +1256,26 @@ export function apply(ctx) {
           return;
         }
         try {
-          const conn = ctx.get('connection');
-          // fail-closed：拿不到 DSH 的鉴权服务（升级改名/被停用）时，绝不能静默降级成
-          // 「本机免登录管理面」——这个 API 能 spawn 进程、装插件、写配置。
-          if (!conn || typeof conn.requestRejection !== 'function') {
+          const conn = ctx.get('connection') || ctx.connection;
+          // DSH 0.2.2 起移除了 connection.requestRejection，改由 admit(req) 返回
+          // { peer } 或 { rejection }。旧版本保留 requestRejection 兜底。
+          // 0.3.0 起更稳的是直接用鉴权子服务：cordis 会以**调用方上下文**解析
+          // admit 内部引用的 `connection.authentication`，没 inject 就抛异常。
+          // fail-closed：三者都没有时，绝不能静默降级成「本机免登录管理面」
+          // ——这个 API 能 spawn 进程、装插件、写配置。
+          const { supported: admissionSupported, rejection } = hostAdmission(
+            conn, req, ctx.get('connection.authentication')
+          );
+          if (!admissionSupported) {
             if (!connMissingWarned) {
               connMissingWarned = true;
-              pluginLog('[api] connection.requestRejection 不可用：设置页管理接口已 fail-closed（503）');
+              pluginLog('[api] connection.admit / requestRejection 都不可用：设置页管理接口已 fail-closed（503）');
             }
             json(res, 503, { ok: false, code: 'AUTH_UNAVAILABLE', error: 'DSH 鉴权服务不可用，已拒绝所有管理接口（fail-closed）。重启 DSH 或检查 DSH 版本。' });
             return;
           }
-          const code = conn.requestRejection(req);
-          if (code !== undefined && code !== null && code !== false) {
-            res.statusCode = typeof code === 'number' ? code : 403;
+          if (rejection !== undefined && rejection !== null && rejection !== false) {
+            res.statusCode = typeof rejection === 'number' ? rejection : 403;
             res.end();
             return;
           }
@@ -1278,6 +1305,9 @@ export function apply(ctx) {
     disposers.push(ctx.webServer.register({
       kind,
       path: pathname,
+      // 自带 Bearer 令牌的本机路口（AstrBot / 桥接）：DSH 新版默认 required，
+      // 必须声明 anonymous 才能让非浏览器调用方自己完成鉴权。
+      auth: 'anonymous',
       handler: async (req, res) => {
         if (!isLoopbackReq(req)) {
           json(res, 403, { error: { message: '只接受本机回环访问', type: 'local_only' } });
@@ -2263,6 +2293,8 @@ export function apply(ctx) {
   disposers.push(ctx.webServer.register({
     kind: 'prefix',
     path: petApi.prefix,
+    // 桌宠进程没有 DSH 浏览器 Cookie，靠自己的 x-pet-token 鉴权。
+    auth: 'anonymous',
     handler: async (req, res) => {
       try {
         const url = new URL(req.url, 'http://127.0.0.1');

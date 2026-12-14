@@ -6,7 +6,8 @@
  * 拿到确定结论，而不是等用户装完才发现。
  *
  * 两种能力档位：
- *   · full   —— 当前 DSH（webServer / connection / sessionController / credentials / settings 都在）
+ *   · full   —— 当前 DSH（webServer / connection / sessionController / credentials / settings 都在；
+ *               connection 用 0.2.2+ 的 admit(req)）
  *   · legacy —— 老版本 DSH（没有 tapIndex / credentials / connection / sessionController）
  *
  * 约定：桩里任何回调抛出的异常都会被收集到 `errors`，不静默吞掉 —— 这些正是
@@ -50,13 +51,23 @@ export function createStubHost({ profile = 'full', onError = () => {} } = {}) {
     async delete() { return undefined; },
   };
 
+  // DSH 0.2.2 起由 `connection.authentication` 做凭据判定；新版插件的路由优先读它
+  // （`connection.admit` 会以调用方上下文解析这个子服务，没 inject 就抛异常）。
+  const authentication = {
+    authenticate() { return { peer: {} }; },
+  };
+
   const connection = {
-    requestRejection() { return undefined; },
+    // 新 DSH（0.2.2+）的准入 API：允许返回 { peer }，拒绝返回 { rejection }。
+    // 桩里默认放行，只用于验证插件能否完成激活与路由注册。
+    admit() { return { peer: {} }; },
+    authentication,
   };
 
   const services = {
     webServer,
     connection,
+    'connection.authentication': authentication,
     sessionController: {},
     credentials,
     settings: { get: () => undefined, set: () => undefined },

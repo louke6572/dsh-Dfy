@@ -16,10 +16,30 @@ import { atomicWriteJson, atomicWriteText, readJsonSafe, readConfigObject } from
 import {
   normalizeModeInput, canonicalV2Key, allowed, senderBlocked, isSilentMarker, VALID_MODES,
 } from '../src/qq/policy.js';
+import { hostAdmission } from '../packages/dsh-dfy-core/backend/lib/http-guard.js';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-dfy-test-'));
 }
+
+test('宿主准入：优先用 admit，同时兼容旧版 requestRejection，缺失时 fail-closed', () => {
+  const req = {};
+  assert.deepEqual(hostAdmission({ admit: () => ({ rejection: 401 }) }, req), { supported: true, rejection: 401 });
+  assert.deepEqual(hostAdmission({ admit: () => ({ peer: {} }) }, req), { supported: true, rejection: undefined });
+  assert.deepEqual(hostAdmission({ requestRejection: () => 403 }, req), { supported: true, rejection: 403 });
+  assert.deepEqual(hostAdmission({ requestRejection: () => undefined }, req), { supported: true, rejection: undefined });
+  assert.deepEqual(hostAdmission({}, req), { supported: false, rejection: undefined });
+  assert.deepEqual(hostAdmission(null, req), { supported: false, rejection: undefined });
+});
+
+test('宿主准入：鉴权子服务优先（cordis 的 admit 会以调用方 inject 解析 connection.authentication）', () => {
+  const req = {};
+  const authentication = { authenticate: () => ({ rejection: 403 }) };
+  // 即使 connection 本身存在（admit 会抛），也优先走鉴权子服务。
+  const throwingConn = { admit: () => { throw new Error('cannot get property "connection.authentication" without inject'); } };
+  assert.deepEqual(hostAdmission(throwingConn, req, authentication), { supported: true, rejection: 403 });
+  assert.deepEqual(hostAdmission(null, req, { authenticate: () => ({ peer: {} }) }), { supported: true, rejection: undefined });
+});
 
 test('配置缺失时明确抛错（fail-fast），错误信息带文件路径', () => {
   const dir = tempDir();

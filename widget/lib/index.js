@@ -870,12 +870,25 @@ export default {
     function connectionFence() {
       try {
         const conn = ctx.get('connection') || ctx.connection
-        return conn && typeof conn.requestRejection === 'function' ? conn : null
+        if (!conn) return null
+        // 优先直接用鉴权子服务：cordis 的 service 代理会以**调用方上下文**解析
+        // admit 内部的 `connection.authentication`，而挂件的 inject 是空（必须在
+        // 宿主收集注入行之前同步 apply），于是 conn.admit(req) 会抛
+        // 「cannot get property "connection.authentication" without inject」，
+        // 栅栏把页面所有接口都判成 403。ctx.get 不校验 inject，结果形状同为
+        // { peer } / { rejection }。WebServer 在进 handler 前已经做过信任栅栏。
+        let authentication = null
+        try { authentication = ctx.get('connection.authentication') } catch (err) { authentication = null }
+        if (authentication && typeof authentication.authenticate === 'function') {
+          return { admit: (req) => authentication.authenticate(req) }
+        }
+        // DSH 0.2.2 起 requestRejection 被 admit(req) 取代；两者有其一就算栅栏可用。
+        return typeof conn.admit === 'function' || typeof conn.requestRejection === 'function' ? conn : null
       } catch (err) { return null }
     }
     if (!connectionFence()) {
       try {
-        console.warn('[whale-balance] 宿主信任栅栏不可用（connection.requestRejection 缺失）：已启用插件自带的回环/同源校验，'
+        console.warn('[whale-balance] 宿主信任栅栏不可用（connection.admit / requestRejection 均缺失）：已启用插件自带的回环/同源校验，'
           + '所有路由（含写接口）仍受它保护；若本机 dsh 部署在非回环地址（反代/局域网），请用环境变量 '
           + 'DSHW_TRUSTED_HOSTS 声明允许的 Host（逗号分隔，可带端口）。')
       } catch (err) {}
@@ -927,7 +940,12 @@ export default {
       if (!conn) return false // 已通过自校验；此刻没有宿主栅栏可委托（加载时已 warn）
       let code
       try {
-        code = conn.requestRejection(req)
+        if (typeof conn.admit === 'function') {
+          const admission = conn.admit(req)
+          code = admission && typeof admission === 'object' ? admission.rejection : undefined
+        } else {
+          code = conn.requestRejection(req)
+        }
       } catch (err) {
         // 旧实现这里是 `return false`：栅栏自己抛异常被当成"没被拒"而静默放行（#136 的第二条路径）
         if (!rejected.warned) {

@@ -111,6 +111,9 @@ export function validateLimitsInput(input) {
   return true;
 }
 
+/** sessionController 的 Remote 方法签名是 (request, signal)：缺 signal 会 TypeError。 */
+const CONTROLLER_SIGNAL = new AbortController().signal;
+
 /**
  * 创建一个采集器。
  * @param {object} opts
@@ -297,7 +300,9 @@ export function createTokenBudgetService({
       }
       let items = [];
       try {
-        const listed = await controller.list({});
+        // sessionController 的 Remote 方法签名是 (request, signal)：list 会把 signal 透传给
+        // 持久层读取，缺 signal 会 TypeError，回填会永远失败（每 5 秒重试一次刷日志）。
+        const listed = await controller.list({}, CONTROLLER_SIGNAL);
         items = Array.isArray(listed?.items) ? listed.items : [];
       } catch (error) {
         log(`[token-budget] 启动回填失败（session/list）：${String(error?.message ?? error).slice(0, 160)}`);

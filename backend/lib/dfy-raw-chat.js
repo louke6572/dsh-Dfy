@@ -196,7 +196,7 @@ export function createRawChat({ ctx, log = () => {}, resolveModel = null } = {})
     if (controller && typeof controller.state === 'function' && typeof controller.create === 'function') {
       const sid = resolveSessionId(sessionId);
       try {
-        await controller.state({ sessionId: sid });
+        await controller.state({ sessionId: sid }, CONTROLLER_SIGNAL);
       } catch {
         const cwd = sessionId === BASE_SESSION_ID
           ? path.join(STATE_DIR, BASE_SESSION_ID)
@@ -209,7 +209,7 @@ export function createRawChat({ ctx, log = () => {}, resolveModel = null } = {})
           log(`[raw-chat] 会话 ${sessionId} 已创建（preset qq-chat，id=${realId.slice(0, 30)}）`);
         } catch (error) {
           // 已存在但 state 读不到：再探一次，仍然不行才报错。
-          try { await controller.state({ sessionId: sid }); }
+          try { await controller.state({ sessionId: sid }, CONTROLLER_SIGNAL); }
           catch { log('[raw-chat] 建会话失败：', String(error?.message ?? error)); return false; }
         }
       }
@@ -245,11 +245,22 @@ export function createRawChat({ ctx, log = () => {}, resolveModel = null } = {})
       settle(w, { ok: false, error: `等回复超时（${Math.round(timeoutMs / 1000)}s）：她可能在忙别的回合` });
     }, timeoutMs);
     try {
-      // prompt 走桥接同款 HTTP RPC（进程内直调会让 inbox 事件带上不可序列化对象，session 落盘直接抛错）
-      // api() 是 async：先 await 拿到客户端，再取 .sessions（漏 await 会报
-      // "Cannot read properties of undefined (reading 'prompt')"）。
-      const client = await api();
-      await client.sessions.prompt({ sessionId: sid, mode: 'queue', content: [{ type: 'text', text: content }] });
+      // 进程内优先：DSH 0.3.0-rc.1 桌面版把非 Electron 进程的 HTTP 全关了（401/403），
+      // 只有 sessionController 这条进程内路径可用。约束同 Remote 层：requestId 必填、
+      // signal 必填（服务方法第一行就是 signal.throwIfAborted）。
+      const controller = service('sessionController');
+      if (controller && typeof controller.prompt === 'function') {
+        await controller.prompt({
+          requestId: `raw-chat-${crypto.randomUUID()}`,
+          sessionId: sid,
+          mode: 'queue',
+          content: [{ type: 'text', text: content }],
+        }, Number.isFinite(timeoutMs) && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : CONTROLLER_SIGNAL);
+      } else {
+        // 老宿主兜底：HTTP RPC（进程内直调在旧版会让 inbox 事件带上不可序列化对象）。
+        const client = await api();
+        await client.sessions.prompt({ sessionId: sid, mode: 'queue', content: [{ type: 'text', text: content }] });
+      }
     } catch (error) {
       const reason = String(error?.details?.reason ?? error?.message ?? error);
       settle(w, { ok: false, error: `灌消息失败：${reason.slice(0, 260)}` });

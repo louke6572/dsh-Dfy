@@ -592,7 +592,7 @@ async function openChatSession(key) {
     // 老会话（只给 cwd 建的）虽然存在，但永远不会出现在侧栏，只能重建。
     let reusable = Boolean(sessionMap[key]);
     if (reusable) {
-      try { await controller.state({ sessionId }); } catch { reusable = false; }
+      try { await controller.state({ sessionId }, CONTROLLER_SIGNAL); } catch { reusable = false; }
     }
     if (reusable && !isSessionAccounted(workspaceId, sessionId)) reusable = false;
     // 人格版本变了 / 老会话没有版本记录：直接换新会话，让新的 preset system prompt 生效。

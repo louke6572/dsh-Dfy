@@ -366,7 +366,18 @@ function makeFence(ctx) {
   const connectionFence = () => {
     try {
       const conn = ctx.get("connection") || ctx.connection;
-      return conn && typeof conn.requestRejection === "function" ? conn : null;
+      if (!conn) return null;
+      // 优先直接用鉴权子服务：cordis 会以**调用方上下文**解析 admit 内部的
+      // `connection.authentication`，本插件没有 inject 它，conn.admit 会抛
+      // 「cannot get property "connection.authentication" without inject」。
+      // ctx.get 不校验 inject，结果形状同为 { peer } / { rejection }。
+      let authentication = null;
+      try { authentication = ctx.get("connection.authentication"); } catch (e) { authentication = null; }
+      if (authentication && typeof authentication.authenticate === "function") {
+        return { admit: (req) => authentication.authenticate(req) };
+      }
+      // DSH 0.2.2 起 requestRejection 被 admit(req) 取代。
+      return typeof conn.admit === "function" || typeof conn.requestRejection === "function" ? conn : null;
     } catch (e) {
       return null;
     }
@@ -374,7 +385,7 @@ function makeFence(ctx) {
   if (!connectionFence()) {
     try {
       console.warn(
-        "[volc-usage] 宿主信任栅栏不可用（connection.requestRejection 缺失）：已启用插件自带的回环/同源校验。" +
+        "[volc-usage] 宿主信任栅栏不可用（connection.admit / requestRejection 均缺失）：已启用插件自带的回环/同源校验。" +
         "若本机 dsh 部署在非回环地址（反代/局域网），请用环境变量 DSHW_TRUSTED_HOSTS 声明允许的 Host（逗号分隔，可带端口）。",
       );
     } catch (e) {}
@@ -409,7 +420,12 @@ function makeFence(ctx) {
       if (!conn) return false;
       let code;
       try {
-        code = conn.requestRejection(req);
+        if (typeof conn.admit === "function") {
+          const admission = conn.admit(req);
+          code = admission && typeof admission === "object" ? admission.rejection : undefined;
+        } else {
+          code = conn.requestRejection(req);
+        }
       } catch (e) {
         return deny(403); // 栅栏抛异常 → fail-closed（旧写法在这里静默放行）
       }

@@ -43,6 +43,9 @@ import { buildPersonaIdentity, personaNameFromCard } from '../../src/persona-ide
 import { writeJsonFileAtomic as writeJsonFileAtomicShared } from 'dsh-dfy-core/src/atomic-write.js'
 import { dayKey } from '../../src/day-key.mjs'
 
+/** sessionController 的 Remote 方法签名是 (request, signal)：缺 signal 会 TypeError。 */
+const CONTROLLER_SIGNAL = new AbortController().signal
+
 // 当前角色的 B站 行为目录（角色系统未启用时回退旧目录）。
 // 数据根统一用 core paths.js 的 DSH_HOME（已处理 DSH_HOME / USERPROFILE 兜底），
 // 不再在这里自己拼一遍 —— 以前这里和别处各算一次，改过 DSH_HOME 的安装会读到不同目录。
@@ -620,7 +623,9 @@ export function startScheduler(ctx, opts) {
       // 2026-11：Remote 没暴露 inspect（dfy-raw-chat 已踩过）；用 state 探会话，否则每次都会 create 空壳。
       const controller = (() => { try { return typeof ctx.get === 'function' ? ctx.get('sessionController') : ctx.sessionController; } catch { return undefined; } })();
       const exists = async () => {
-        if (controller && typeof controller.state === 'function') return controller.state({ sessionId });
+        // state(request, signal)：服务方法第一行就是 signal.throwIfAborted()，缺 signal 会 TypeError，
+        // 于是每次探测都当「会话不存在」→ 每轮都 create 一个空壳会话（侧栏越堆越多）。
+        if (controller && typeof controller.state === 'function') return controller.state({ sessionId }, CONTROLLER_SIGNAL);
         if (controller && typeof controller.inspect === 'function') return controller.inspect(sessionId);
         return false;
       };

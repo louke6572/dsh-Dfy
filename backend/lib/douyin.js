@@ -28,6 +28,8 @@ import { dayKey } from '../../src/day-key.mjs';
 
 export const DOUYIN_DIR = path.join(STATE_DIR, 'douyin');
 export const DOUYIN_STATE_DIR = path.join(DOUYIN_DIR, 'state');
+/** sessionController 的 Remote 方法签名是 (request, signal)：缺 signal 会 TypeError。 */
+const CONTROLLER_SIGNAL = new AbortController().signal;
 const VIEW_FILE = path.join(DOUYIN_DIR, 'views.jsonl');
 const SUMMARY_FILE = path.join(DOUYIN_DIR, 'last-summary.json');
 const AUTO_FILE = path.join(DOUYIN_DIR, 'auto-state.json');
@@ -685,7 +687,7 @@ function replySessionId(conversation) {
 async function ensureReplySession(controller, conversation) {
   const sessionId = replySessionId(conversation);
   try {
-    if (controller && typeof controller.state === 'function') await controller.state({ sessionId });
+    if (controller && typeof controller.state === 'function') await controller.state({ sessionId }, CONTROLLER_SIGNAL);
     else if (controller && typeof controller.inspect === 'function') await controller.inspect(sessionId);
     return sessionId;
   } catch { /* 还没建过 */ }
@@ -770,7 +772,7 @@ async function replyThroughSession({ messages, signal, conversation }) {
   const selection = chatSelectedModel();
   const sessionId = await ensureReplySession(controller, conversation);
   await applySessionModel(controller, sessionId, selection);
-  const before = await controller.state({ sessionId }).catch(() => null);
+  const before = await controller.state({ sessionId }, CONTROLLER_SIGNAL).catch(() => null);
   const afterSeq = Number.isFinite(before?.cursor) ? before.cursor : undefined;
   const prompt = buildSessionPrompt({ messages, conversation });
   signal?.throwIfAborted();
@@ -779,13 +781,13 @@ async function replyThroughSession({ messages, signal, conversation }) {
     sessionId,
     mode: 'queue',
     content: [{ type: 'text', text: prompt.text }, ...prompt.images],
-  }, signal);
+  }, signal ?? CONTROLLER_SIGNAL);
   const outcome = await controller.wait({
     sessionId,
     ...(afterSeq === undefined ? {} : { afterSeq }),
     maxMessages: 30,
     timeoutMs: 170_000,
-  }, signal);
+  }, signal ?? CONTROLLER_SIGNAL);
   if (outcome?.reason === 'input-required') {
     try { await controller.cancel({ sessionId }); } catch { /* 取消失败也要报错回去 */ }
     throw new Error('DSH 会话在等待人工确认，已取消本轮回复');
@@ -803,7 +805,7 @@ export async function douyinSessionReply({ conversationKey, displayName, isGroup
   const selection = chatSelectedModel();
   const sessionId = await ensureReplySession(controller, { id: conversationKey, displayName, isGroup });
   await applySessionModel(controller, sessionId, selection);
-  const before = await controller.state({ sessionId }).catch(() => null);
+  const before = await controller.state({ sessionId }, CONTROLLER_SIGNAL).catch(() => null);
   const afterSeq = Number.isFinite(before?.cursor) ? before.cursor : undefined;
   const header = [
     `【抖音会话】${displayName || '未知会话'}${isGroup ? '（群聊）' : '（私聊）'}`,
@@ -818,13 +820,13 @@ export async function douyinSessionReply({ conversationKey, displayName, isGroup
     sessionId,
     mode: 'queue',
     content: [{ type: 'text', text: `${header}${text}` }],
-  }, signal);
+  }, signal ?? CONTROLLER_SIGNAL);
   const outcome = await controller.wait({
     sessionId,
     ...(afterSeq === undefined ? {} : { afterSeq }),
     maxMessages: 30,
     timeoutMs: 170_000,
-  }, signal);
+  }, signal ?? CONTROLLER_SIGNAL);
   if (outcome?.reason === 'input-required') {
     try { await controller.cancel({ sessionId }); } catch { /* 取消失败也要报错 */ }
     throw new Error('DSH 会话在等待人工确认，已取消本轮回复');

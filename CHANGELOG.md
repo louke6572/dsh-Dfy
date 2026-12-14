@@ -13,6 +13,27 @@
 > 本次 **0.7.4（2026-11-06）** 是合并后的新版本；下方 `0.7.4（2026-10-29）` 是合并前独立仓库的历史记录，两者不是同一发布。
 > 本次 **0.7.5（2026-11-07）** 也是合并后的新版本；下方 `0.7.5（2026-10-29）` 同样是合并前独立仓库的历史记录，请勿混淆。
 
+## [0.7.15] - 2026-12-14
+
+### 修复（DSH 0.3.0-rc.1 兼容）
+- 设置页 503：DSH 移除了 `connection.requestRejection`，管理接口改由 `admit(req)` / 鉴权子服务判定；`connection.admit` 在未 inject `connection.authentication` 的插件里会抛错，统一改为直接调用鉴权子服务，挂件、Token 额度、抖音设置 RPC 同步修复。
+- 内嵌 QQ 桥接改走**进程内通道**：桌面版 DSH 已关闭非 Electron 进程的本机 HTTP（`Browser access is disabled`），且 `/api/remote.mux` 只认 `/connect` 换出的 v2 API Cookie。桥接改用 `connection.createSharedFetchHandler('/api')` + `typertGateway.wireStream`，事件流、一元 RPC、`$events` 回执全部不再依赖 Cookie。
+- 新版 WebServer 默认 `auth: required`：桌宠 API、AstrBot/桥接本地路由显式声明 `anonymous`，设置页 API 显式声明 `required`。
+- 模型目录端点变更：`session/modelCatalog` / `session/models` 已下线，改用 `models/catalog`（回落链保留）。
+
+### 修复（会话直调）
+- `sessionController` 的 `state` / `list` / `prompt` / `wait` 直接调用补齐 signal 与 `requestId`（共 10 处）：缺 signal 会 TypeError，表现为「每轮都新建空壳会话」「token 启动回填永远失败」。
+- AstrBot 通道改用 `sessionController.prompt`（HTTP 在桌面版已不可用）。
+
+### 修复（事件流）
+- 进程内事件流每条连接持有独立取消信号：重连不再叠加 `$events` / `session/follow`，避免同一轮回复被处理多次。
+- 进程内模式跳过「按旧端口判断桥接陈旧」的重启检查，避免每 10 分钟误重启桥接。
+- 桥接一元 RPC 的非 2xx 错误补 `dshStatus`，端点不存在时能被协议不兼容检测识别并回落。
+
+### 测试与护栏
+- 新增 `test/host-transport.test.mjs`：进程内通道的信封一致性、流帧映射、回执、断连取消，确认 RPC/事件流全程不发网络请求。
+- 宿主桩补 `connection.authentication`，激活冒烟覆盖新的鉴权路径；`npm test` 251 条、`npm run gate` 24/24。
+
 ## [0.7.14] - 2026-12-04
 
 ### 修复

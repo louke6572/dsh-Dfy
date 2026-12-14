@@ -54,11 +54,25 @@ export function createSettingsFetchHandler(route) {
   };
 }
 
-export function createSettingsRpcRoute(connection, route) {
+export function createSettingsRpcRoute(connection, route, authenticationOf = null) {
   const handler = createSettingsRpcHandler(route);
   return { kind: 'prefix', path: SETTINGS_RPC_CHANNEL, async handler(req, res) {
-    const admission = typeof connection.admit === 'function' ? connection.admit(req) : { rejection: connection.requestRejection(req) };
-    if (admission.rejection !== undefined) { res.writeHead(admission.rejection); res.end('unauthorized'); return; }
+    // 优先用鉴权子服务：cordis 的 service 代理会以**调用方上下文**解析
+    // admit 内部的 `connection.authentication`，这里的 fiber 没有 inject 它，
+    // 直接调 admit 会抛「cannot get property "connection.authentication" without inject」。
+    // 拿不到子服务时退回旧接口；全都没有就 fail-closed（503），绝不静默放行。
+    let admission;
+    const authentication = (() => { try { return authenticationOf?.() ?? null } catch { return null } })();
+    if (authentication && typeof authentication.authenticate === 'function') {
+      admission = authentication.authenticate(req);
+    } else if (typeof connection.admit === 'function') {
+      try { admission = connection.admit(req); } catch { admission = { rejection: 403 }; }
+    } else if (typeof connection.requestRejection === 'function') {
+      admission = { rejection: connection.requestRejection(req) };
+    } else {
+      admission = { rejection: 503 };
+    }
+    if (admission?.rejection !== undefined) { res.writeHead(admission.rejection); res.end('unauthorized'); return; }
     if (req.method !== 'POST' || req.url.split('?')[0] !== SETTINGS_RPC_CHANNEL + '/request') { res.writeHead(404); res.end('not found'); return; }
     if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) { res.writeHead(415); res.end('JSON required'); return; }
     const chunks = []; let size = 0, message;
@@ -85,7 +99,11 @@ export function bindNativeSettingsRoutes(ctx, factory) {
   }));
   // 旧版独立 RPC 通道仍由 WebServer 承载；缺少服务时不阻断其他注册。
   fibers.push(ctx.inject(['connection','webServer'], owner => {
-    owner.effect(() => owner.webServer.register(createSettingsRpcRoute(owner.connection, getRoute())));
+    owner.effect(() => owner.webServer.register(createSettingsRpcRoute(
+      owner.connection,
+      getRoute(),
+      () => { try { return ctx.get('connection.authentication') } catch { return null } },
+    )));
   }));
   const available = name => { try { return Boolean(ctx.get(name)); } catch { return false; } };
   return { async dispose() { await Promise.all(fibers.map(fiber => fiber.dispose())); }, async ready() {

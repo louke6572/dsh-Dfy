@@ -958,11 +958,16 @@ async function main(options = {}) {
 
   // DSH 侧
   //
+  // 进程内通道优先：内嵌模式下它与宿主同进程，不受 HTTP 鉴权/浏览器访问策略影响。
+  // 用一层转发而不是直接持引用：插件热重载会换一份新通道（globalThis 上的引用随之更新），
+  // 长期存活的桥接必须每次现取，否则会抱着上一份已随插件卸载失效的通道。
+  const hostTransport = await resolveHostTransport();
   // 端口兜底：DSH 桌面端每次重启都换回环端口，而会话 Cookie 把 host:port 绑进签名，
   // 端口旧了只会 401。DSH 拉起本进程时带了 DSH_WEB_URL，start-with-dsh-port.bat 会先
   // 跑 scripts/sync-dsh-port.mjs；但直接 `npm start` 两条都没走，于是「QQ 有消息、
   // DSH 毫无反应」。这里在启动时补一次探测，只针对回环地址（远程 DSH 不覆盖）。
-  if (!String(process.env.DSH_WEB_URL ?? '').trim() && isLoopbackBaseUrl(cfg.dsh.baseUrl)) {
+  // 进程内通道不经过 HTTP，探测只会白发请求（桌面版对一切本机请求回 403），直接跳过。
+  if (!hostTransport && !String(process.env.DSH_WEB_URL ?? '').trim() && isLoopbackBaseUrl(cfg.dsh.baseUrl)) {
     if (!(await probeDshBaseUrl(cfg.dsh.baseUrl))) {
       const found = await discoverDshBaseUrl();
       if (found) {
@@ -988,8 +993,11 @@ async function main(options = {}) {
     header: cfg.dsh.authHeader,
     prefix: cfg.dsh.authPrefix,
     // 默认只允许把 launch token 交给回环地址；远程 DSH 需要显式 opt-in（见 dsh-client.ensureAuth）。
-    allowRemote: cfg.dsh.allowRemote === true
+    allowRemote: cfg.dsh.allowRemote === true,
+    // 内嵌模式的进程内通道（无则回退 HTTP + Cookie）。
+    transport: hostTransport
   });
+  if (hostTransport) log('DSH 通道：进程内（不再依赖 HTTP Cookie / remote.mux）');
   // DSH 的模型目录 RPC：0.1.5 是 `session/modelCatalog`。**不能走基类门面**
   // `api.sessions.modelCatalog` —— 官方客户端的 sessions 门面里没有这个方法
   // （只有 `models` → 已下线的 `session/models`），
@@ -1000,11 +1008,19 @@ async function main(options = {}) {
   // 控制台改强度后递增，让运行中的会话在下一条消息重新 selectModel。
   let modelSelectionEpoch = 0;
   async function fetchModelCatalog() {
+    // DSH 0.3.0-rc.1 起模型目录改由 models/catalog 提供（session/modelCatalog 与
+    // session/models 都已不存在）。返回结构里的 groups[].id / groups[].models[].id
+    // 与旧端点一致，上层解析代码不用改。
     try {
-      return await api.callUnary('session.modelCatalog', {});
+      return await api.callUnary('models.catalog', {});
     } catch (error) {
       // loose：旧 DSH 上端点不存在时的措辞五花八门（not found / unknown / unsupported / 404），
       // 判据统一收在 dsh-protocol.js，避免各处再各写一条正则。
+      if (!isDshProtocolMismatch(error, { loose: true })) throw error;
+    }
+    try {
+      return await api.callUnary('session.modelCatalog', {});
+    } catch (error) {
       if (!isDshProtocolMismatch(error, { loose: true })) throw error;
       return api.callUnary('session.models', {});
     }
@@ -10376,11 +10392,41 @@ let embeddedStartupError = '';
 // 宿主以为停了、实例却活着（幽灵实例会继续连 SnowLuma 并处理消息）。
 let embeddedStopRequested = false;
 let embeddedExitFlushHooked = false;
+// 进程内 DSH 通道：插件宿主建好后通过 startEmbedded 交进来（见 backend/lib/host-dsh-transport.js）。
+// 挂在 globalThis 上而不是模块变量：插件热重载会重新 import 本文件，
+// 新实例必须能拿到当前这一份，否则桥接会拿着旧实例的通道（或空通道）去连 HTTP。
+const HOST_TRANSPORT = Symbol.for('surfcore.dsh.hostTransport');
+function currentHostTransport() {
+  return globalThis[HOST_TRANSPORT] ?? null;
+}
 
-export async function startEmbedded({ dshWebUrl = '' } = {}) {
+/**
+ * 取进程内通道的转发壳。
+ *
+ * 宿主服务可能在插件激活之后才挂载，这里最多等 6 秒（20×300ms）让它就绪：
+ * 桌面版 DSH 把本机 HTTP 全部封掉，退回 HTTP 等于「消息有、回复没有」，
+ * 宁可启动慢一点也不要退回死路。老版本 DSH 没有这些服务时返回 null，照旧走 HTTP。
+ */
+async function resolveHostTransport() {
+  const ref = currentHostTransport();
+  if (!ref) return null;
+  const ready = () => (typeof ref.available === 'function' ? ref.available() : true);
+  for (let i = 0; i < 20 && !ready(); i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  if (!ready()) return null;
+  return {
+    available: ready,
+    call: (...args) => currentHostTransport().call(...args),
+    openStream: (...args) => currentHostTransport().openStream(...args),
+  };
+}
+
+export async function startEmbedded({ dshWebUrl = '', hostTransport = null } = {}) {
   if (!EMBEDDED_MODE) {
     return { ok: false, error: '未以嵌入模式加载：需要先设置 SURFCORE_EMBEDDED=1 再 import bridge.js' };
   }
+  if (hostTransport) globalThis[HOST_TRANSPORT] = hostTransport;
   if (embeddedStarted) {
     if (embeddedRuntime?.error) return { ok: false, error: embeddedRuntime.error };
     return { ok: true, already: true, port: embeddedRuntime?.port ?? null };

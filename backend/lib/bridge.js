@@ -176,6 +176,17 @@ process.env.SURFCORE_EMBEDDED = '1';
 let embeddedModulePromise = null;
 let embeddedModuleKey = '';
 /**
+ * 进程内 DSH 通道（由 backend/lib/index.js 用插件 ctx 建好后登记进来）。
+ *
+ * 桌面版 DSH 0.3.0-rc.1 起，本机其它进程拿不到任何可用的 HTTP 凭据（普通浏览器被
+ * 403 挡掉，remote.mux 只认 /connect 换出的 v2 API Cookie），内嵌桥接必须改走宿主服务。
+ * 这里只保存引用，具体实现在 host-dsh-transport.js。
+ */
+let hostTransport = null;
+export function configureHostTransport(transport) {
+  hostTransport = transport ?? null;
+}
+/**
  * 插件热重载时，Node 会缓存已 import 的模块——此前所有桥接代码修改都要等 DSH 完整重启才生效，
  * 表面看是「改了没用」。这里按 src/bridge.js 的 mtime+size 作为 cache key 重新 import；
  * 旧实例先 stopEmbedded，避免两条 SnowLuma 连接同时处理同一条消息。
@@ -239,7 +250,7 @@ async function doStart({ dshWebUrl = '' } = {}) {
   }
   try {
     const mod = await loadEmbedded();
-    const result = await mod.startEmbedded({ dshWebUrl });
+    const result = await mod.startEmbedded({ dshWebUrl, hostTransport });
     if (!result.ok) return result;
     // already（并发调用撞上刚启动的实例）不算一次新启动，日志要分开写，
     // 否则每次 DSH 重启 supervisor 日志都出现两行「已启动」，看不出真伪。

@@ -71,6 +71,52 @@ export async function readJsonBody(req, limit) {
 }
 
 /**
+ * 宿主准入（DSH connection 服务）的统一适配。
+ *
+ * DSH 0.2.2 起移除了 `requestRejection`，改为 `admit(req)`：
+ *   · 允许 → `{ peer }`
+ *   · 拒绝 → `{ rejection: 401 | 403 | 503 }`
+ * 旧版本仍可能只有 `requestRejection`（允许返回 undefined，拒绝返回状态码）。
+ * 两者都没有时返回 `supported:false`，调用方必须 fail-closed（不能当成免登录）。
+ *
+ * **为什么优先用 `connection.authentication` 而不是 `connection.admit`**：
+ * cordis 的 service 代理会以**调用方上下文**解析服务方法内部引用的子服务
+ * （`connection` 的 tracker.associate）。本插件没有（也不该）在 object-level inject
+ * 里声明 `connection.authentication`（旧版 DSH 没有这个服务，声明了就永远不激活），
+ * 于是 `conn.admit(req)` 会抛 `cannot get property "connection.authentication" without inject`，
+ * 被上层当成拒绝 → 设置页所有接口 403。`ctx.get(name)` 是不做 inject 校验的读取，
+ * 直接调 `authenticate` 得到同一份凭据判定（`{ peer }` / `{ rejection }`）。
+ * 信任栅栏（Host/Origin 来源策略）不在这里补：WebServer 在进入 handler 之前已经
+ * 用 `webserver/authorize` 判过一遍。
+ *
+ * @param {object|null|undefined} conn
+ * @param {object} req
+ * @param {object|null|undefined} authentication - `ctx.get('connection.authentication')`
+ * @returns {{supported:boolean, rejection:number|undefined}}
+ */
+export function hostAdmission(conn, req, authentication) {
+  if (authentication && typeof authentication.authenticate === 'function') {
+    const admission = authentication.authenticate(req);
+    return {
+      supported: true,
+      rejection: admission && typeof admission === 'object' ? admission.rejection : undefined,
+    };
+  }
+  if (!conn) return { supported: false, rejection: undefined };
+  if (typeof conn.admit === 'function') {
+    const admission = conn.admit(req);
+    return {
+      supported: true,
+      rejection: admission && typeof admission === 'object' ? admission.rejection : undefined,
+    };
+  }
+  if (typeof conn.requestRejection === 'function') {
+    return { supported: true, rejection: conn.requestRejection(req) };
+  }
+  return { supported: false, rejection: undefined };
+}
+
+/**
  * 只接受本机回环访问。
  *
  * 判据是 **Host 请求头**而不是对端地址：DNS rebinding 场景下，页面把 evil.com
